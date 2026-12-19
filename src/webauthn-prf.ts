@@ -1,0 +1,262 @@
+/**
+ * Reference Implementation: WebAuthn PRF-Based Self-Custodial Post-Quantum Wallet for Fortitude (FORT).
+ *
+ * Uses the W3C WebAuthn `prf` extension to evaluate a hardware-bound HMAC/HKDF secret inside the
+ * user's Passkey authenticator (Apple Face ID / Touch ID, YubiKey, Android Biometrics) without
+ * ever storing a seed phrase in localStorage or exposing private keys to any server.
+ *
+ * The 32-byte PRF output is deterministically expanded via domain-separated FIPS 202 SHAKE256 into:
+ *   1. ML-DSA-65 signing keypair (`fort1...` public address & transaction signer)
+ *   2. ML-KEM-768 viewing keypair (shielded note decryption)
+ *   3. 32-byte shielded `spendKey` & `spendPk` (nullifiers & anonymous contract `caller-tag`s)
+ */
+
+import {
+  bytesToHex,
+  concatBytes,
+  deriveCallerTag,
+  deriveFortAddress,
+  deriveSpendPk,
+  FortKemKeypair,
+  FortKeypair,
+  mlDsa65FromSeed,
+  mlKem768FromSeed,
+  shake256Xof,
+  signPublicTx,
+  TxBody,
+  TxEnvelope,
+  u32le,
+} from "./crypto.js";
+
+const te = new TextEncoder();
+const PRF_SALT_DOMAIN = te.encode("fortitude:webauthn:prf:v1");
+const DERIV_IDENTITY_DOMAIN = te.encode("fort:wallet:mldsa65:v1:");
+const DERIV_VIEWING_DOMAIN = te.encode("fort:wallet:mlkem768:v1:");
+const DERIV_SPEND_DOMAIN = te.encode("fort:wallet:spend:v1:");
+
+export interface ShieldedPaymentAddress {
+  display_id: string;
+  spend_pk: number[];
+  viewing_ek: number[];
+}
+
+export interface PasskeyRegistrationResult {
+  credentialIdBase64Url: string;
+  prfSupported: boolean;
+  wallet?: WebAuthnPrfWallet;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(str: string): Uint8Array {
+  const pad = str.length % 4 === 0 ? "" : "=".repeat(4 - (str.length % 4));
+  const b64 = str.replace(/-/g, "+").replace(/_/g, "/") + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Self-custodial Fortitude wallet derived deterministically from a 32-byte WebAuthn PRF secret
+ * (or a 32-byte master seed for headless CLI/testing/fallback environments).
+ */
+export class WebAuthnPrfWallet {
+  public readonly accountIndex: number;
+  public readonly identity: FortKeypair;
+  public readonly viewing: FortKemKeypair;
+  public readonly spendKey: Uint8Array;
+  public readonly spendPk: Uint8Array;
+  public readonly credentialId?: string;
+
+  private constructor(
+    accountIndex: number,
+    identity: FortKeypair,
+    viewing: FortKemKeypair,
+    spendKey: Uint8Array,
+    credentialId?: string
+  ) {
+    this.accountIndex = accountIndex;
+    this.identity = identity;
+    this.viewing = viewing;
+    this.spendKey = spendKey;
+    this.spendPk = deriveSpendPk(spendKey);
+    this.credentialId = credentialId;
+  }
+
+  /** Derives a complete post-quantum Fortitude wallet from a 32-byte master/PRF secret. */
+  static fromMasterSecret(
+    prfSecret32: Uint8Array,
+    accountIndex = 0,
+    credentialId?: string
+  ): WebAuthnPrfWallet {
+    if (prfSecret32.length < 32) {
+      throw new Error("master/PRF secret must be at least 32 bytes");
+    }
+    const idx = u32le(accountIndex);
+    const idSeed = shake256Xof(concatBytes(DERIV_IDENTITY_DOMAIN, prfSecret32, idx), 32);
+    const viewSeed = shake256Xof(concatBytes(DERIV_VIEWING_DOMAIN, prfSecret32, idx), 64);
+    const spendKey = shake256Xof(concatBytes(DERIV_SPEND_DOMAIN, prfSecret32, idx), 32);
+
+    const identity = mlDsa65FromSeed(idSeed);
+    const viewing = mlKem768FromSeed(viewSeed);
+    return new WebAuthnPrfWallet(accountIndex, identity, viewing, spendKey, credentialId);
+  }
+
+  /** Generates a random ephemeral wallet (for local testing or browsers without WebAuthn PRF). */
+  static generateRandom(accountIndex = 0): WebAuthnPrfWallet {
+    const seed = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(seed);
+    return WebAuthnPrfWallet.fromMasterSecret(seed, accountIndex);
+  }
+
+  /** Checks whether the current browser exposes WebAuthn (`navigator.credentials`). */
+  static isWebAuthnAvailable(): boolean {
+    return (
+      typeof globalThis !== "undefined" &&
+      typeof (globalThis as any).navigator?.credentials?.create === "function" &&
+      typeof (globalThis as any).PublicKeyCredential !== "undefined"
+    );
+  }
+
+  /**
+   * Registers a new Passkey credential with WebAuthn `prf` enabled.
+   * On authenticators that return `prf.results.first` at registration time, immediately returns
+   * the unlocked `WebAuthnPrfWallet`; otherwise follow up with `unlockWithPasskey(credentialId)`.
+   */
+  static async createWithPasskey(options: {
+    rpId?: string;
+    rpName?: string;
+    userName?: string;
+    accountIndex?: number;
+  } = {}): Promise<PasskeyRegistrationResult> {
+    if (!WebAuthnPrfWallet.isWebAuthnAvailable()) {
+      throw new Error("WebAuthn is unavailable in this environment");
+    }
+    const rpId = options.rpId ?? (globalThis as any).location?.hostname ?? "localhost";
+    const rpName = options.rpName ?? "Fortitude Wallet";
+    const userName = options.userName ?? "fortitude-user";
+    const challenge = new Uint8Array(32);
+    const userId = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(challenge);
+    globalThis.crypto.getRandomValues(userId);
+
+    const cred = (await (globalThis as any).navigator.credentials.create({
+      publicKey: {
+        rp: { id: rpId, name: rpName },
+        user: { id: userId, name: userName, displayName: userName },
+        challenge,
+        pubKeyCredParams: [
+          { type: "public-key", alg: -7 },
+          { type: "public-key", alg: -257 },
+        ],
+        authenticatorSelection: {
+          residentKey: "required",
+          userVerification: "required",
+        },
+        timeout: 60_000,
+        extensions: {
+          prf: {
+            eval: { first: PRF_SALT_DOMAIN },
+          },
+        },
+      },
+    })) as any;
+
+    if (!cred) throw new Error("Passkey registration cancelled");
+    const credId = toBase64Url(new Uint8Array(cred.rawId));
+    const ext = cred.getClientExtensionResults?.() ?? {};
+    const prfSupported = Boolean(ext.prf?.enabled || ext.prf?.results?.first);
+    let wallet: WebAuthnPrfWallet | undefined;
+    if (ext.prf?.results?.first) {
+      wallet = WebAuthnPrfWallet.fromMasterSecret(
+        new Uint8Array(ext.prf.results.first),
+        options.accountIndex ?? 0,
+        credId
+      );
+    }
+    return { credentialIdBase64Url: credId, prfSupported, wallet };
+  }
+
+  /**
+   * Unlocks a self-custodial Fortitude wallet by evaluating the hardware Passkey's WebAuthn `prf`
+   * extension over Fortitude's domain salt.
+   */
+  static async unlockWithPasskey(options: {
+    credentialIdBase64Url?: string;
+    rpId?: string;
+    accountIndex?: number;
+  } = {}): Promise<WebAuthnPrfWallet> {
+    if (!WebAuthnPrfWallet.isWebAuthnAvailable()) {
+      throw new Error("WebAuthn is unavailable in this environment");
+    }
+    const rpId = options.rpId ?? (globalThis as any).location?.hostname ?? "localhost";
+    const challenge = new Uint8Array(32);
+    globalThis.crypto.getRandomValues(challenge);
+
+    const allowCredentials = options.credentialIdBase64Url
+      ? [{ type: "public-key", id: fromBase64Url(options.credentialIdBase64Url) }]
+      : undefined;
+
+    const assertion = (await (globalThis as any).navigator.credentials.get({
+      publicKey: {
+        rpId,
+        challenge,
+        allowCredentials,
+        userVerification: "required",
+        timeout: 60_000,
+        extensions: {
+          prf: {
+            eval: { first: PRF_SALT_DOMAIN },
+          },
+        },
+      },
+    })) as any;
+
+    if (!assertion) throw new Error("Passkey authentication cancelled");
+    const ext = assertion.getClientExtensionResults?.() ?? {};
+    const prfFirst = ext.prf?.results?.first;
+    if (!prfFirst) {
+      throw new Error(
+        "Authenticator did not return WebAuthn PRF output (use a PRF-capable passkey or fallback dev seed)"
+      );
+    }
+    const credId = toBase64Url(new Uint8Array(assertion.rawId));
+    return WebAuthnPrfWallet.fromMasterSecret(
+      new Uint8Array(prfFirst),
+      options.accountIndex ?? 0,
+      credId
+    );
+  }
+
+  get address(): string {
+    return this.identity.address;
+  }
+
+  get addressHex(): string {
+    return bytesToHex(this.identity.addressBytes);
+  }
+
+  /** Shareable ShieldedPaymentAddress JSON (safe to share for receiving unlinkable shielded FORT). */
+  get shieldedPaymentAddress(): ShieldedPaymentAddress {
+    return {
+      display_id: deriveFortAddress(this.viewing.encapsulationKey),
+      spend_pk: Array.from(this.spendPk),
+      viewing_ek: Array.from(this.viewing.encapsulationKey),
+    };
+  }
+
+  /** Derives an anonymous 32-byte `caller-tag` / FIR1 `owner_tag` for a contract (never leaks `fort1...`). */
+  deriveContractTag(contractAddress: string, ephemeralSalt?: Uint8Array): Uint8Array {
+    return deriveCallerTag(this.spendKey, contractAddress, ephemeralSalt);
+  }
+
+  /** Signs a transparent `TxBody` using the wallet's ML-DSA-65 identity key. */
+  signPublicTx(body: TxBody): TxEnvelope {
+    return signPublicTx(body, this.identity);
+  }
+}

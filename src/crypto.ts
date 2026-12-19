@@ -1,0 +1,261 @@
+import { sha3_256, shake256 } from "@noble/hashes/sha3";
+import { ml_dsa65 } from "@noble/post-quantum/ml-dsa";
+import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { getMessage } from "@noble/post-quantum/utils";
+import { bech32m } from "@scure/base";
+
+export const FORT_ADDRESS_HRP = "fort";
+export const DEFAULT_CHAIN_ID = 4077;
+
+const te = new TextEncoder();
+const ADDR_DOMAIN_SEP = te.encode("fort:addr:v1:");
+const FORT_SIG_CONTEXT = te.encode("fort:sig:v1");
+const SPEND_PK_DOMAIN = te.encode("fort:spend-pk:v1:");
+const CALLTAG_SCOPED_DOMAIN = te.encode("fort:calltag:scoped:v1:");
+const CALLTAG_EPHEMERAL_DOMAIN = te.encode("fort:calltag:ephem:v1:");
+const TX_BODY_DOMAIN = te.encode("fort:tx:body:v2:");
+
+export function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function hexToBytes(hex: string): Uint8Array {
+  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  if (clean.length % 2 !== 0) throw new Error("invalid hex string length");
+  const out = new Uint8Array(clean.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function concatBytes(...chunks: Uint8Array[]): Uint8Array {
+  const total = chunks.reduce((acc, c) => acc + c.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.length;
+  }
+  return out;
+}
+
+export function u32le(n: number): Uint8Array {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n >>> 0, true);
+  return b;
+}
+
+export function u64le(n: bigint | number): Uint8Array {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  return b;
+}
+
+export function u128le(n: bigint | number): Uint8Array {
+  let v = BigInt(n);
+  if (v < 0n || v >= 1n << 128n) throw new Error("u128 out of range");
+  const b = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    b[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return b;
+}
+
+export function sha3256(data: Uint8Array): Uint8Array {
+  return sha3_256(data);
+}
+
+export function shake256Xof(seed: Uint8Array, dkLen: number): Uint8Array {
+  return shake256(seed, { dkLen });
+}
+
+/** Derives canonical 32-byte Fortitude address bytes from an ML-DSA public key. */
+export function deriveAddressBytes(pubkey: Uint8Array): Uint8Array {
+  return sha3_256(concatBytes(ADDR_DOMAIN_SEP, pubkey));
+}
+
+/** Encodes a 32-byte address into canonical `fort1...` Bech32m format. */
+export function encodeFortAddress(addrBytes: Uint8Array): string {
+  if (addrBytes.length !== 32) throw new Error("Fortitude address must be 32 bytes");
+  return bech32m.encode(FORT_ADDRESS_HRP, bech32m.toWords(addrBytes));
+}
+
+/** Decodes a `fort1...` Bech32m or 64-char hex address into 32 raw bytes. */
+export function decodeFortAddress(address: string): Uint8Array {
+  if (address.startsWith("fort1")) {
+    const decoded = bech32m.decode(address as `${string}1${string}`);
+    if (decoded.prefix !== FORT_ADDRESS_HRP) {
+      throw new Error(`unexpected HRP ${decoded.prefix}`);
+    }
+    const bytes = new Uint8Array(bech32m.fromWords(decoded.words));
+    if (bytes.length !== 32) throw new Error("invalid Fortitude address byte length");
+    return bytes;
+  }
+  const raw = hexToBytes(address);
+  if (raw.length !== 32) throw new Error("invalid hex address length");
+  return raw;
+}
+
+export function deriveFortAddress(pubkey: Uint8Array): string {
+  return encodeFortAddress(deriveAddressBytes(pubkey));
+}
+
+export function deriveSpendPk(spendKey: Uint8Array): Uint8Array {
+  return sha3_256(concatBytes(SPEND_PK_DOMAIN, spendKey));
+}
+
+export interface FortKeypair {
+  alg: "MlDsa65";
+  seed: Uint8Array;
+  publicKey: Uint8Array;
+  secretKey: Uint8Array;
+  address: string;
+  addressBytes: Uint8Array;
+}
+
+export interface FortKemKeypair {
+  seed: Uint8Array;
+  encapsulationKey: Uint8Array;
+  decapsulationKey: Uint8Array;
+}
+
+export function mlDsa65FromSeed(seed32: Uint8Array): FortKeypair {
+  if (seed32.length !== 32) throw new Error("ML-DSA-65 seed must be 32 bytes");
+  const { publicKey, secretKey } = ml_dsa65.keygen(seed32);
+  const addressBytes = deriveAddressBytes(publicKey);
+  return {
+    alg: "MlDsa65",
+    seed: new Uint8Array(seed32),
+    publicKey,
+    secretKey,
+    addressBytes,
+    address: encodeFortAddress(addressBytes),
+  };
+}
+
+export function mlKem768FromSeed(seed64: Uint8Array): FortKemKeypair {
+  if (seed64.length !== 64) throw new Error("ML-KEM-768 seed must be 64 bytes");
+  const { publicKey, secretKey } = ml_kem768.keygen(seed64);
+  return {
+    seed: new Uint8Array(seed64),
+    encapsulationKey: publicKey,
+    decapsulationKey: secretKey,
+  };
+}
+
+export function signMlDsa65(secretKey: Uint8Array, msg: Uint8Array): Uint8Array {
+  // Deterministic FIPS 204 ML-DSA-65 with exact domain-separated context `fort:sig:v1`
+  const framed = getMessage(msg, FORT_SIG_CONTEXT);
+  return ml_dsa65.internal.sign(secretKey, framed, new Uint8Array(32));
+}
+
+export function verifyMlDsa65(publicKey: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean {
+  const framed = getMessage(msg, FORT_SIG_CONTEXT);
+  return ml_dsa65.internal.verify(publicKey, framed, sig);
+}
+
+export function deriveCallerTag(
+  spendKey: Uint8Array,
+  contractAddress: string,
+  ephemeralSalt?: Uint8Array
+): Uint8Array {
+  const contractBytes = decodeFortAddress(contractAddress);
+  if (ephemeralSalt) {
+    return sha3_256(concatBytes(CALLTAG_EPHEMERAL_DOMAIN, spendKey, contractBytes, ephemeralSalt));
+  }
+  return sha3_256(concatBytes(CALLTAG_SCOPED_DOMAIN, spendKey, contractBytes));
+}
+
+export interface StateKey {
+  contract: string;
+  key: number[];
+}
+
+export interface PublicTxBody {
+  nonce: number;
+  to: string | null;
+  value: number | bigint;
+  data: number[];
+}
+
+export interface TxBody {
+  chain_id: number;
+  gas_limit: number;
+  gas_price: number | bigint;
+  read_set: StateKey[];
+  write_set: StateKey[];
+  kind: { Public: PublicTxBody };
+}
+
+export interface TxEnvelope {
+  body: TxBody;
+  witness: {
+    PqSig: {
+      sig_alg: "MlDsa65";
+      pubkey: number[];
+      signature: number[];
+    };
+  };
+}
+
+function encodeStateKeys(keys: StateKey[]): Uint8Array {
+  const parts: Uint8Array[] = [u32le(keys.length)];
+  for (const k of keys) {
+    parts.push(decodeFortAddress(k.contract));
+    parts.push(u32le(k.key.length));
+    parts.push(new Uint8Array(k.key));
+  }
+  return concatBytes(...parts);
+}
+
+/** Computes canonical binary SHA3-256 hash of a public `TxBody` (bit-for-bit identical to fort-node). */
+export function hashPublicTxBody(body: TxBody): Uint8Array {
+  const p = body.kind.Public;
+  const parts: Uint8Array[] = [
+    TX_BODY_DOMAIN,
+    u64le(body.chain_id),
+    u64le(body.gas_limit),
+    u128le(body.gas_price),
+    encodeStateKeys(body.read_set),
+    encodeStateKeys(body.write_set),
+    new Uint8Array([2]), // TxKind::Public tag
+    u64le(p.nonce),
+  ];
+  if (p.to) {
+    parts.push(new Uint8Array([1]));
+    parts.push(decodeFortAddress(p.to));
+  } else {
+    parts.push(new Uint8Array([0]));
+  }
+  parts.push(u128le(p.value));
+  parts.push(u32le(p.data.length));
+  parts.push(new Uint8Array(p.data));
+  return sha3_256(concatBytes(...parts));
+}
+
+/** Builds and signs a canonical ML-DSA-65 `TxEnvelope` ready for `POST /tx`. */
+export function signPublicTx(body: TxBody, keypair: FortKeypair): TxEnvelope {
+  const hash = hashPublicTxBody(body);
+  const sig = signMlDsa65(keypair.secretKey, hash);
+  return {
+    body: {
+      ...body,
+      gas_price: Number(body.gas_price),
+      kind: {
+        Public: {
+          ...body.kind.Public,
+          value: Number(body.kind.Public.value),
+        },
+      },
+    },
+    witness: {
+      PqSig: {
+        sig_alg: "MlDsa65",
+        pubkey: Array.from(keypair.publicKey),
+        signature: Array.from(sig),
+      },
+    },
+  };
+}

@@ -1,0 +1,161 @@
+import { hexToBytes, TxEnvelope } from "./crypto.js";
+import { decodeU128Le, fir1BalanceStorageKeyHex } from "./fir1.js";
+import { ShieldedPaymentAddress } from "./webauthn-prf.js";
+
+export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
+
+export interface NodeStatus {
+  chain_id: number;
+  height: number;
+  slot_ms: number;
+  mempool_len: number;
+  validator: string;
+  state_root: string;
+  accounts_root: string;
+  note_root: string;
+  nullifier_root: string;
+}
+
+export interface AccountState {
+  nonce: number;
+  balance: number | string;
+  code_hash: number[] | null;
+  storage_root: number[];
+}
+
+export interface TxReceipt {
+  tx_hash: number[];
+  block_height: number;
+  tx_index: number;
+  success: boolean;
+  status: string;
+  fuel_consumed: number;
+  gas_paid: number;
+  base_fee_burned: number;
+  priority_tip: number;
+  deployed_contract: string | null;
+  output: number[];
+}
+
+export interface FaucetInfo {
+  enabled: boolean;
+  network?: string;
+  chain_id?: number;
+  faucet_address?: string;
+  fort_drip_amount?: string;
+  fir1_contract?: string | null;
+  cooldown_seconds?: number;
+}
+
+export interface FaucetDripResponse {
+  ok: boolean;
+  asset: string;
+  amount: string;
+  tx_hash?: string | null;
+  note_leaf_index?: number | null;
+  fir1_contract?: string | null;
+  message: string;
+}
+
+export class FortitudeRpcClient {
+  public readonly rpcUrl: string;
+  private readonly apiKey?: string;
+
+  constructor(rpcUrl = DEFAULT_TESTNET_RPC_URL, options: { apiKey?: string } = {}) {
+    this.rpcUrl = rpcUrl.replace(/\/+$/, "");
+    this.apiKey = options.apiKey;
+  }
+
+  private headers(json = false): Record<string, string> {
+    const h: Record<string, string> = {};
+    if (json) h["content-type"] = "application/json";
+    if (this.apiKey) h["x-api-key"] = this.apiKey;
+    return h;
+  }
+
+  private async get<T>(path: string): Promise<T> {
+    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers() });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
+    }
+    return data as T;
+  }
+
+  private async post<T>(path: string, body: unknown): Promise<T> {
+    const res = await fetch(`${this.rpcUrl}${path}`, {
+      method: "POST",
+      headers: this.headers(true),
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
+    }
+    return data as T;
+  }
+
+  getHealth(): Promise<{ ok: boolean; service: string; version?: string }> {
+    return this.get("/healthz");
+  }
+
+  getStatus(): Promise<NodeStatus> {
+    return this.get("/status");
+  }
+
+  getAccount(address: string): Promise<AccountState> {
+    return this.get(`/account/${encodeURIComponent(address)}`);
+  }
+
+  getBlock(height: number, opts: { witnesses?: boolean } = {}): Promise<any> {
+    const qs = opts.witnesses === false ? "?witnesses=false" : "";
+    return this.get(`/block/${height}${qs}`);
+  }
+
+  getBlockHeader(height: number): Promise<any> {
+    return this.get(`/block-header/${height}`);
+  }
+
+  getReceipt(txHashHex: string): Promise<TxReceipt> {
+    return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`);
+  }
+
+  async getStorage(contractAddress: string, keyHex: string): Promise<Uint8Array | null> {
+    const res = await this.get<{ value_hex: string | null }>(
+      `/storage/${encodeURIComponent(contractAddress)}/${keyHex.replace(/^0x/, "")}`
+    );
+    return res.value_hex ? hexToBytes(res.value_hex) : null;
+  }
+
+  /** Reads a holder's FIR1 token balance directly from contract KV storage (`b:<owner_tag>`). */
+  async getFir1Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+    const keyHex = fir1BalanceStorageKeyHex(ownerTag);
+    const val = await this.getStorage(contractAddress, keyHex);
+    if (!val || val.length !== 16) return 0n;
+    return decodeU128Le(val);
+  }
+
+  listNotes(opts: { from?: number; limit?: number; compact?: boolean } = {}): Promise<any[]> {
+    const from = opts.from ?? 0;
+    const limit = opts.limit ?? 100;
+    const compact = opts.compact ? "&compact=1" : "";
+    return this.get(`/notes?from=${from}&limit=${limit}${compact}`);
+  }
+
+  submitTx(envelope: TxEnvelope): Promise<{ tx_hash: string; relayed?: boolean }> {
+    return this.post("/tx", envelope);
+  }
+
+  getFaucetInfo(): Promise<FaucetInfo> {
+    return this.get("/faucet/info");
+  }
+
+  requestFaucet(req: {
+    asset?: "FORT" | "FORT_SHIELDED" | "FIR1";
+    address?: string;
+    owner_tag_hex?: string;
+    shielded_address?: ShieldedPaymentAddress;
+  }): Promise<FaucetDripResponse> {
+    return this.post("/faucet", req);
+  }
+}

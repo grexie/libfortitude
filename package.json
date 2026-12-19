@@ -1,0 +1,38 @@
+{
+  "name": "libfortitude",
+  "version": "0.1.2",
+  "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), FIR1 token ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/grexie/libfortitude.git"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts --bundle --format=esm --platform=browser --minify --outfile=dist/libfortitude.browser.js",
+    "test": "node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@noble/hashes": "^1.7.1",
+    "@noble/post-quantum": "^0.4.1",
+    "@scure/base": "^1.2.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.3"
+  }
+}

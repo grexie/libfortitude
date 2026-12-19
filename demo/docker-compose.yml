@@ -1,0 +1,29 @@
+services:
+  wallet-demo:
+    image: ${FORTITUDE_DEMO_IMAGE:-fortitude-wallet-demo:v0.1.2}
+    networks:
+      - traefik
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+      labels:
+        - "traefik.enable=true"
+        - "traefik.constraint-label=traefik"
+        - "traefik.docker.network=traefik"
+        - "traefik.http.routers.fortitude-demo-http.entrypoints=http"
+        - "traefik.http.routers.fortitude-demo-http.rule=Host(`demo.fortitude.grexie.com`)"
+        - "traefik.http.routers.fortitude-demo-http.middlewares=fortitude-demo-https-redirect"
+        - "traefik.http.routers.fortitude-demo-http.service=fortitude-demo"
+        - "traefik.http.middlewares.fortitude-demo-https-redirect.redirectscheme.scheme=https"
+        - "traefik.http.middlewares.fortitude-demo-https-redirect.redirectscheme.permanent=true"
+        - "traefik.http.routers.fortitude-demo-https.entrypoints=https"
+        - "traefik.http.routers.fortitude-demo-https.rule=Host(`demo.fortitude.grexie.com`)"
+        - "traefik.http.routers.fortitude-demo-https.service=fortitude-demo"
+        - "traefik.http.routers.fortitude-demo-https.tls=true"
+        - "traefik.http.routers.fortitude-demo-https.tls.certresolver=le"
+        - "traefik.http.services.fortitude-demo.loadbalancer.server.port=8080"
+
+networks:
+  traefik:
+    external: true
