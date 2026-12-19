@@ -18,6 +18,20 @@ function shortAddr(addr) {
   return addr.length > 20 ? `${addr.slice(0, 12)}…${addr.slice(-6)}` : addr;
 }
 
+function formatUnits(rawBigInt, decimals, maxFrac = 4) {
+  const base = 10n ** BigInt(decimals);
+  const whole = rawBigInt / base;
+  const frac = rawBigInt % base;
+  const wholeStr = whole.toLocaleString();
+  if (frac === 0n) return wholeStr;
+  const fracStr = frac
+    .toString()
+    .padStart(decimals, "0")
+    .slice(0, maxFrac)
+    .replace(/0+$/, "");
+  return fracStr ? `${wholeStr}.${fracStr}` : wholeStr;
+}
+
 function logConsole(msg) {
   $("tx-console").textContent = typeof msg === "string" ? msg : JSON.stringify(msg, null, 2);
 }
@@ -70,7 +84,7 @@ async function refreshBalances() {
   if (fir1Contract) {
     try {
       const fir1Bal = await rpc.getFir1Balance(fir1Contract, wallet.identity.addressBytes);
-      $("bal-fir1").textContent = `${fir1Bal.toLocaleString()} tFIR1`;
+      $("bal-fir1").textContent = `${formatUnits(fir1Bal, 18, 4)} tFIR1`;
     } catch {}
   }
 }
@@ -145,27 +159,37 @@ $("btn-refresh").addEventListener("click", refreshBalances);
 
 $("btn-drip-fort").addEventListener("click", async () => {
   if (!wallet) return;
+  const btn = $("btn-drip-fort");
+  btn.disabled = true;
   logConsole("Requesting native FORT from testnet faucet…");
   try {
     const r = await rpc.requestFaucet({ asset: "FORT", address: wallet.address });
     logConsole(r);
     addActivity("Faucet FORT", r.tx_hash || r.message);
     setTimeout(refreshBalances, 900);
+    setTimeout(refreshBalances, 2200);
   } catch (e) {
     logConsole(`Faucet error: ${e.message}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
 $("btn-drip-fir1").addEventListener("click", async () => {
   if (!wallet) return;
+  const btn = $("btn-drip-fir1");
+  btn.disabled = true;
   logConsole("Requesting FIR1 (tFIR1) from testnet faucet…");
   try {
     const r = await rpc.requestFaucet({ asset: "FIR1", address: wallet.address });
     logConsole(r);
     addActivity("Faucet FIR1", r.tx_hash || r.message);
     setTimeout(refreshBalances, 900);
+    setTimeout(refreshBalances, 2200);
   } catch (e) {
     logConsole(`FIR1 faucet error: ${e.message}`);
+  } finally {
+    btn.disabled = false;
   }
 });
 
