@@ -7,6 +7,7 @@ import {
   encodeFrc20Transfer,
   encodeShieldedAddress,
   FORT_DECIMALS,
+  FORTITUDE_TESTNET_ROSTER,
   formatUnits,
   FortitudeRpcClient,
   getWalletShieldedAddress,
@@ -18,8 +19,9 @@ import {
   resolveFrc20RecipientTag,
   scanOwnedNotes,
   verifyFinalityCertificate,
+  verifyReceiptAgainstCertificate,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.3.1-1";
+} from "/libfortitude.browser.js?v=0.3.2-1";
 
 const SHIELDED_TRANSFER_FEE = 5_000_000n;
 const SHIELDED_CALL_FEE = 10_000_000n;
@@ -142,21 +144,23 @@ async function trackTxLifecycle(entry, txHash) {
     entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed}`;
     renderActivity();
 
-    // Independently verify quorum FinalityCertificate signatures client-side (`[P1-06]`, `[P0-02]`)!
+    // Independently verify BOTH the quorum FinalityCertificate against the pinned roster AND
+    // cryptographic receipt inclusion in the certified header chain (`[P1-06]`, `[P0-02]`)!
     (async () => {
       for (let i = 0; i < 15; i++) {
         try {
           const st = await rpc.getTxStatus(txHash);
           if (st.status === "finalized") {
             const cert = await rpc.getFinalityCertificate();
-            const minQ = trustedValidators.length >= 2 ? 2 : 1;
+            const roster = FORTITUDE_TESTNET_ROSTER.length >= 2 ? FORTITUDE_TESTNET_ROSTER : trustedValidators;
+            const minQ = roster.length >= 2 ? 2 : 1;
             if (
               cert &&
               cert.height >= receipt.block_height &&
-              verifyFinalityCertificate(cert, chainId, trustedValidators, minQ)
+              (await verifyReceiptAgainstCertificate(rpc, receipt, cert, roster, minQ))
             ) {
               entry.state = "finalized";
-              entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed} · ${cert.attestations.length}-validator cert verified`;
+              entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed} · receipt & ${cert.attestations.length}-validator cert verified`;
               renderActivity();
               return;
             }
@@ -565,23 +569,23 @@ function updatePrivacyUI() {
     previewLabel.textContent = "PRE-SIGN SUMMARY (PUBLIC TRANSPARENT TX)";
     submitBtn.textContent = "Sign Public Tx with ML-DSA-65 & Broadcast";
   } else if (asset === "SHIELDED_FRC20") {
-    banner.style.borderColor = "rgba(48,209,88,0.45)";
-    banner.style.background = "rgba(48,209,88,0.06)";
-    title.style.color = "#86efac";
-    title.textContent = "POST-QUANTUM ANONYMOUS CONTRACT CALL (ZK-STARK)";
+    banner.style.borderColor = "rgba(168,85,247,0.5)";
+    banner.style.background = "rgba(168,85,247,0.07)";
+    title.style.color = "#d8b4fe";
+    title.textContent = "SHIELDED GAS + PUBLIC FRC-20 CALLDATA (PRIVACY BOUNDARY)";
     body.innerHTML =
-      "Proves your unforgeable anonymous <code>caller_tag</code> inside a <strong>Winterfell FRI ZK-STARK</strong> and pays gas from shielded FORT — <strong>zero <code>fort1...</code> address or ML-DSA-65 public key exposed</strong>.";
+      "Funding note &amp; gas are shielded via <strong>Winterfell FRI ZK-STARK</strong> (zero <code>fort1...</code> address exposed). <strong>Visible on-chain:</strong> target contract, 68-byte FRC-20 transfer payload (recipient <code>tag32</code> + token amount), and your contract-scoped caller tag. RPC <code>/note-path</code> &amp; <code>/nullifier</code> queries disclose queried indices to the RPC host (point RPC URL to your own node for full metadata privacy).";
     toLabel.innerHTML = "Recipient Private Tag (64-char hex) or <code>fort1...</code>";
     toInput.placeholder = "64-char hex anonymous tag…";
-    previewLabel.textContent = "PRE-PROVE SUMMARY (ANONYMOUS ZK-STARK CONTRACT CALL)";
-    submitBtn.textContent = "Generate ZK-STARK Proof & Transfer Privately";
+    previewLabel.textContent = "PRE-PROVE SUMMARY (VISIBLE CONTRACT FIELDS + SHIELDED GAS)";
+    submitBtn.textContent = "Generate ZK-STARK Proof & Transfer Tokens";
   } else {
     banner.style.borderColor = "rgba(48,209,88,0.45)";
     banner.style.background = "rgba(48,209,88,0.06)";
     title.style.color = "#86efac";
-    title.textContent = "POST-QUANTUM SHIELDED MODE (v0.3.0 ZK-STARK)";
+    title.textContent = "POST-QUANTUM SHIELDED MODE (v0.3.2 ZK-STARK)";
     body.innerHTML =
-      "Generates a real <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are hidden on-chain — zero <code>fort1...</code> address exposed.";
+      "Generates a <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are concealed on-chain (zero <code>fort1...</code> exposed). Note: RPC <code>/note-path</code> &amp; <code>/nullifier</code> lookups are visible to the configured RPC provider; self-host an RPC node for full network metadata privacy.";
     toLabel.innerHTML = "Recipient Shielded Payment Address (<code>forts1:...</code>)";
     toInput.placeholder = "forts1:...";
     previewLabel.textContent = "PRE-PROVE SUMMARY (PRIVATE ZK-STARK TX)";
@@ -605,7 +609,7 @@ function updateTxPreview() {
     if (asset === "SHIELDED_FORT") {
       el.textContent = `🛡️ PRIVATE STARK · ${norm} FORT → ${to ? shortAddr(to) : "(enter forts1:...)"} · Chain ${chainId} · Shielded fee: ${formatUnits(SHIELDED_TRANSFER_FEE, FORT_DECIMALS, 12)} FORT`;
     } else if (asset === "SHIELDED_FRC20") {
-      el.textContent = `🛡️ ANON STARK CALL · ${norm} ${sym} → ${to ? shortAddr(to) : "(enter 64-char tag)"} · Chain ${chainId} · Private gas: ${formatUnits(SHIELDED_CALL_FEE, FORT_DECIMALS, 12)} FORT`;
+      el.textContent = `🛡️ STARK GAS + VISIBLE CALLDATA · ${norm} ${sym} → ${to ? shortAddr(to) : "(enter 64-char tag)"} · Contract ${frc20Contract ? shortAddr(frc20Contract) : "(loading)"} · Chain ${chainId} · Fee: ${formatUnits(SHIELDED_CALL_FEE, FORT_DECIMALS, 12)} FORT (0 disclosed native value)`;
     } else {
       el.textContent = `🌐 PUBLIC TX · ${norm} FORT → ${to ? shortAddr(to) : "(enter fort1...)"} · Chain ${chainId} · Est. gas: 21,000+ @ 100 base/gas`;
     }

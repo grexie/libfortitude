@@ -9,6 +9,7 @@ import {
   sha3256,
   stringifyJsonWithBigInt,
   TxEnvelope,
+  u128le,
   u32le,
   u64le,
   verifyMlDsa65,
@@ -34,6 +35,17 @@ import {
 import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
+
+/**
+ * Separately distributed pinned Fortitude v0.3.2 Testnet (Chain 4079) validator roster (`[P1-06]`).
+ * Clients MUST verify quorum certificates against a pinned roster rather than trusting a single
+ * RPC provider's self-reported validator list.
+ */
+export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
+  "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",
+  "fort12h3t87w2c8rp8e65rcfjdp7c4r422d684wulc9d7ss6r4lwlhy2s7slhwa",
+  "fort1h3wsw3jddwd2wu9n8mld4ynr4em46nuux5cj7avarxz3l0tgy7tqx4amkk",
+];
 
 export interface NodeStatus {
   version?: string;
@@ -89,11 +101,130 @@ export interface FinalityCertificateJson {
 }
 
 const CKPT_DOMAIN = new TextEncoder().encode("fort:ckpt:v2:");
+const RCPT_DOMAIN = new TextEncoder().encode("fort:rcpt:v2:");
+const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
+const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
+const teRpc = new TextEncoder();
 
-function eqBytes(a: number[], b: Uint8Array | number[]): boolean {
+function eqBytes(a: number[] | Uint8Array, b: Uint8Array | number[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
+}
+
+function sigAlgTag(alg: string): number {
+  if (alg === "MlDsa65") return 1;
+  if (alg === "MlDsa87") return 2;
+  if (alg === "SlhDsaShake128f") return 3;
+  throw new Error(`unknown sig_alg: ${alg}`);
+}
+
+/** Computes canonical `fort:rcpt:v2:` SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()`. */
+export function computeReceiptDigest(r: TxReceipt): Uint8Array {
+  const statusBytes = teRpc.encode(r.status);
+  const outBytes = new Uint8Array(r.output);
+  const dep = r.deployed_contract
+    ? concatBytes(new Uint8Array([1]), decodeFortAddress(r.deployed_contract))
+    : new Uint8Array([0]);
+  return sha3256(
+    concatBytes(
+      RCPT_DOMAIN,
+      new Uint8Array(r.tx_hash),
+      u64le(r.block_height),
+      u32le(r.tx_index),
+      new Uint8Array([r.success ? 1 : 0]),
+      u32le(statusBytes.length),
+      statusBytes,
+      u64le(r.fuel_consumed),
+      u128le(BigInt(r.gas_paid)),
+      u128le(BigInt(r.base_fee_burned)),
+      u128le(BigInt(r.priority_tip)),
+      dep,
+      u32le(outBytes.length),
+      outBytes
+    )
+  );
+}
+
+/** Computes canonical `fort:list:v1:` SHA3-256 root matching `fort-node::compute_list_root()`. */
+export function computeListRoot(hashes: Uint8Array[]): Uint8Array {
+  if (hashes.length === 0) return new Uint8Array(32);
+  return sha3256(concatBytes(LIST_DOMAIN, ...hashes));
+}
+
+/** Computes canonical `fort:blk:hdr:v3:` SHA3-256 block hash matching `fort-node::BlockHeader::block_hash()`. */
+export function computeBlockHeaderHash(h: any): Uint8Array {
+  const upg =
+    h.upgrade_signal !== null && h.upgrade_signal !== undefined
+      ? concatBytes(new Uint8Array([1]), u32le(h.upgrade_signal))
+      : new Uint8Array([0]);
+  const pk = new Uint8Array(h.proposer_pubkey);
+  return sha3256(
+    concatBytes(
+      HDR_DOMAIN,
+      u64le(h.chain_id),
+      u32le(h.protocol_version),
+      upg,
+      u64le(h.height),
+      u64le(h.timestamp_ms),
+      new Uint8Array(h.parent_hash),
+      new Uint8Array(h.state_root),
+      new Uint8Array(h.accounts_root),
+      new Uint8Array(h.note_root),
+      new Uint8Array(h.nullifier_root),
+      new Uint8Array(h.txs_root),
+      new Uint8Array(h.witness_root),
+      new Uint8Array(h.receipts_root),
+      u128le(BigInt(h.base_fee_burned)),
+      u128le(BigInt(h.priority_tips)),
+      decodeFortAddress(h.proposer),
+      new Uint8Array([sigAlgTag(h.proposer_sig_alg)]),
+      u32le(pk.length),
+      pk
+    )
+  );
+}
+
+/**
+ * Independently verifies a transaction receipt against a quorum-signed `FinalityCertificate`
+ * using a separately distributed pinned validator roster (`[P1-06]`):
+ * 1. Verifies `cert` ML-DSA-65 attestations against `pinnedRoster` (`>= minQuorum`).
+ * 2. Fetches `receipt`'s block (`?witnesses=false`), verifies `receipt` is committed in
+ *    `block.header.receipts_root` via `computeListRoot(receipts.map(computeReceiptDigest))`.
+ * 3. Walks header `parent_hash` links from `cert.height` down to `receipt.block_height`,
+ *    proving cryptographic inclusion of the exact receipt in the certified chain!
+ */
+export async function verifyReceiptAgainstCertificate(
+  rpc: FortitudeRpcClient,
+  receipt: TxReceipt,
+  cert: FinalityCertificateJson,
+  pinnedRoster: readonly string[] = FORTITUDE_TESTNET_ROSTER,
+  minQuorum = 2
+): Promise<boolean> {
+  if (!verifyFinalityCertificate(cert, cert.chain_id, Array.from(pinnedRoster), minQuorum)) {
+    return false;
+  }
+  if (receipt.block_height > cert.height) return false;
+  // Walk header chain backwards from cert.height down to receipt.block_height (max 64 hops)
+  if (cert.height - receipt.block_height > 64) return false;
+  let expectedHash = new Uint8Array(cert.block_hash);
+  for (let h = cert.height; h >= receipt.block_height; h--) {
+    if (h === receipt.block_height) {
+      const blk = await rpc.getBlock(h, { witnesses: false });
+      const hdrHash = computeBlockHeaderHash(blk.header);
+      if (!eqBytes(hdrHash, expectedHash)) return false;
+      const digests = (blk.receipts as TxReceipt[]).map(computeReceiptDigest);
+      const rcptRoot = computeListRoot(digests);
+      if (!eqBytes(rcptRoot, blk.header.receipts_root)) return false;
+      const targetDigest = computeReceiptDigest(receipt);
+      return digests.some((d) => eqBytes(d, targetDigest));
+    }
+    const hdr = await rpc.getBlockHeader(h);
+    const hdrHash = computeBlockHeaderHash(hdr);
+    if (!eqBytes(hdrHash, expectedHash)) return false;
+    expectedHash = new Uint8Array(hdr.parent_hash);
+  }
+  return false;
 }
 
 /**
