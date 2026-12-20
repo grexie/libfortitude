@@ -76,6 +76,21 @@ export function deriveAddressBytes(pubkey: Uint8Array): Uint8Array {
   return sha3_256(concatBytes(ADDR_DOMAIN_SEP, pubkey));
 }
 
+const PUB_CALLTAG_DOMAIN_SEP = new TextEncoder().encode("fort:pub-calltag:v1:");
+
+/**
+ * Derives the contract-scoped 32-byte `caller_tag` passed to `solid:chain-ctx::caller_tag()`
+ * when a public ML-DSA-65 account invokes `contractAddr` (`SHA3-256("fort:pub-calltag:v1:" || sender || contract)`).
+ */
+export function derivePublicCallerTag(
+  sender: Uint8Array | string,
+  contract: Uint8Array | string
+): Uint8Array {
+  const s = typeof sender === "string" ? decodeFortAddress(sender.trim()) : sender;
+  const c = typeof contract === "string" ? decodeFortAddress(contract.trim()) : contract;
+  return sha3_256(concatBytes(PUB_CALLTAG_DOMAIN_SEP, s, c));
+}
+
 /** Encodes a 32-byte address into canonical `fort1...` Bech32m format. */
 export function encodeFortAddress(addrBytes: Uint8Array): string {
   if (addrBytes.length !== 32) throw new Error("Fortitude address must be 32 bytes");

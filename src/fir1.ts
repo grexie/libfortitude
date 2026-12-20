@@ -3,13 +3,21 @@
  * Deterministic little-endian binary calldata encoder & return decoder.
  */
 
-import { concatBytes, hexToBytes, u128le, u64le } from "./crypto.js";
+import { concatBytes, decodeFortAddress, hexToBytes, u128le, u64le } from "./crypto.js";
 
 const te = new TextEncoder();
 const td = new TextDecoder();
 
 function parseTag32(tag: Uint8Array | string): Uint8Array {
-  const bytes = typeof tag === "string" ? hexToBytes(tag) : tag;
+  let bytes: Uint8Array;
+  if (typeof tag === "string") {
+    const trimmed = tag.trim();
+    bytes = trimmed.toLowerCase().startsWith("fort1")
+      ? decodeFortAddress(trimmed)
+      : hexToBytes(trimmed);
+  } else {
+    bytes = tag;
+  }
   if (bytes.length !== 32) throw new Error("FIR1 owner_tag must be exactly 32 bytes");
   return bytes;
 }

@@ -89,8 +89,8 @@
           <input id="send-to" type="text" placeholder="fort1..." />
         </div>
         <div class="field">
-          <label for="send-amount">Amount (base units)</label>
-          <input id="send-amount" type="number" min="1" value="1000000" />
+          <label for="send-amount" id="send-amount-label">Amount (base FORT units)</label>
+          <input id="send-amount" type="text" inputmode="decimal" value="1000000" />
         </div>
         <button class="btn btn-primary full" id="btn-send-tx" type="button">Sign with ML-DSA-65 &amp; Broadcast</button>
         <pre class="console" id="tx-console">Ready to sign post-quantum transactions locally in-browser.</pre>
@@ -109,6 +109,10 @@
         <div class="kv-box">
           <div class="kv-label">FIR1 Contract Address (Testnet)</div>
           <div class="kv-val" id="key-fir1-addr">Loading from /faucet/info…</div>
+        </div>
+        <div class="kv-box">
+          <div class="kv-label">Your FIR1 Caller Tag (Contract-Scoped)</div>
+          <div class="kv-val" id="key-fir1-tag">—</div>
         </div>
         <div class="kv-box">
           <div class="kv-label">ML-DSA-65 Public Key Size</div>

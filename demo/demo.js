@@ -1,5 +1,7 @@
 import {
+  bytesToHex,
   DEFAULT_CHAIN_ID,
+  derivePublicCallerTag,
   encodeFir1Transfer,
   FortitudeRpcClient,
   WebAuthnPrfWallet,
@@ -30,6 +32,17 @@ function formatUnits(rawBigInt, decimals, maxFrac = 4) {
     .slice(0, maxFrac)
     .replace(/0+$/, "");
   return fracStr ? `${wholeStr}.${fracStr}` : wholeStr;
+}
+
+function parseUnits(input, decimals) {
+  const clean = String(input || "").trim().replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(clean)) throw new Error("Enter a valid positive number");
+  const [wholePart, fracPart = ""] = clean.split(".");
+  if (fracPart.length > decimals) {
+    throw new Error(`At most ${decimals} decimal places allowed`);
+  }
+  const paddedFrac = fracPart.padEnd(decimals, "0");
+  return BigInt(wholePart) * 10n ** BigInt(decimals) + BigInt(paddedFrac || "0");
 }
 
 function logConsole(msg) {
@@ -83,7 +96,11 @@ async function refreshBalances() {
   }
   if (fir1Contract) {
     try {
-      const fir1Bal = await rpc.getFir1Balance(fir1Contract, wallet.identity.addressBytes);
+      const myTag = derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract);
+      if ($("key-fir1-tag")) {
+        $("key-fir1-tag").textContent = bytesToHex(myTag);
+      }
+      const fir1Bal = await rpc.getFir1Balance(fir1Contract, myTag);
       $("bal-fir1").textContent = `${formatUnits(fir1Bal, 18, 4)} tFIR1`;
     } catch {}
   }
@@ -181,7 +198,15 @@ $("btn-drip-fir1").addEventListener("click", async () => {
   btn.disabled = true;
   logConsole("Requesting FIR1 (tFIR1) from testnet faucet…");
   try {
-    const r = await rpc.requestFaucet({ asset: "FIR1", address: wallet.address });
+    if (!fir1Contract) await checkNetwork();
+    const ownerTagHex = fir1Contract
+      ? bytesToHex(derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract))
+      : undefined;
+    const r = await rpc.requestFaucet({
+      asset: "FIR1",
+      address: wallet.address,
+      owner_tag_hex: ownerTagHex,
+    });
     logConsole(r);
     addActivity("Faucet FIR1", r.tx_hash || r.message);
     setTimeout(refreshBalances, 900);
@@ -193,20 +218,32 @@ $("btn-drip-fir1").addEventListener("click", async () => {
   }
 });
 
+$("send-asset").addEventListener("change", () => {
+  const isFir1 = $("send-asset").value === "FIR1";
+  $("send-amount-label").textContent = isFir1
+    ? "Amount (tFIR1 tokens, 18 decimals)"
+    : "Amount (base FORT units)";
+  $("send-amount").value = isFir1 ? "100" : "1000000";
+});
+
 $("btn-send-tx").addEventListener("click", async () => {
   if (!wallet) return;
   const asset = $("send-asset").value;
   const to = $("send-to").value.trim();
-  const amount = BigInt($("send-amount").value || "0");
-  if (!to || amount <= 0n) {
-    logConsole("Enter a valid recipient and positive amount.");
-    return;
-  }
+  const rawInput = $("send-amount").value.trim();
   try {
+    if (!to) throw new Error("Enter a valid recipient address or 64-char hex FIR1 tag.");
     let body;
+    let displayAmt = rawInput;
     if (asset === "FIR1") {
       if (!fir1Contract) throw new Error("FIR1 contract address unknown on this RPC");
-      const calldata = encodeFir1Transfer(to, amount);
+      const amountBase = parseUnits(rawInput, 18);
+      if (amountBase <= 0n) throw new Error("Enter a positive tFIR1 amount.");
+      // Resolve fort1... recipient to its contract-scoped FIR1 holder tag (or accept raw 64-char hex tag directly)
+      const recipientTag = to.toLowerCase().startsWith("fort1")
+        ? derivePublicCallerTag(to, fir1Contract)
+        : to;
+      const calldata = encodeFir1Transfer(recipientTag, amountBase);
       body = {
         chain_id: chainId,
         gas_limit: 1_500_000,
@@ -222,7 +259,10 @@ $("btn-send-tx").addEventListener("click", async () => {
           },
         },
       };
+      displayAmt = `${rawInput} tFIR1`;
     } else {
+      const amount = parseUnits(rawInput, 0);
+      if (amount <= 0n) throw new Error("Enter a positive base FORT amount.");
       body = {
         chain_id: chainId,
         gas_limit: 100_000,
@@ -238,13 +278,15 @@ $("btn-send-tx").addEventListener("click", async () => {
           },
         },
       };
+      displayAmt = `${amount.toLocaleString()} base FORT`;
     }
     logConsole("Signing transaction locally with NIST ML-DSA-65…");
     const env = wallet.signPublicTx(body);
     const resp = await rpc.submitTx(env);
     logConsole(resp);
-    addActivity(`Sent ${amount} ${asset}`, `tx: ${resp.tx_hash}`);
+    addActivity(`Sent ${displayAmt}`, `tx: ${resp.tx_hash}`);
     setTimeout(refreshBalances, 900);
+    setTimeout(refreshBalances, 2200);
   } catch (e) {
     logConsole(`Send failed: ${e.message}`);
   }
