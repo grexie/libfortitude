@@ -8,6 +8,7 @@ import {
   DEFAULT_CHAIN_ID,
   encodeFrc20Init,
   encodeFrc20Transfer,
+  encodeFrc20TransferToAddress,
   encodeSupportsInterface,
   encodeTestnetFaucetDrip,
   fip4SelectorHex,
@@ -18,19 +19,24 @@ import {
   frc20BalanceStorageKeyHex,
   hashPublicTxBody,
   i256le,
+  parseTag32,
   parseUnits,
+  resolveFrc20RecipientTag,
   stringifyJsonWithBigInt,
   u256le,
   verifyMlDsa65,
+  WEBAUTHN_PRF_DERIVATION_VERSION,
   WebAuthnPrfWallet,
 } from "../src/index.js";
 
-test("WebAuthnPrfWallet deterministic derivation, Bech32m fort1... address & exact 18-decimal BigInt ML-DSA-65 signing", () => {
+test("WebAuthnPrfWallet v1 derivation, v3 sender-bound tx IDs, 18-decimal BigInt signing & zeroize()", () => {
   const mockPrfOutput = new Uint8Array(32).fill(0x5a);
   const w1 = WebAuthnPrfWallet.fromMasterSecret(mockPrfOutput, 0);
   const w2 = WebAuthnPrfWallet.fromMasterSecret(mockPrfOutput, 0);
   const wAcct1 = WebAuthnPrfWallet.fromMasterSecret(mockPrfOutput, 1);
 
+  assert.equal(w1.derivationVersion, "v1");
+  assert.equal(WEBAUTHN_PRF_DERIVATION_VERSION, "v1");
   assert.equal(w1.address, w2.address);
   assert.notEqual(w1.address, wAcct1.address);
   assert.ok(w1.address.startsWith("fort1"), `expected fort1..., got ${w1.address}`);
@@ -38,13 +44,17 @@ test("WebAuthnPrfWallet deterministic derivation, Bech32m fort1... address & exa
   assert.equal(w1.shieldedPaymentAddress.viewing_ek.length, 1184);
   assert.equal(w1.shieldedPaymentAddress.spend_pk.length, 32);
 
-  // 1.5 FORT (18 decimals) exceeds Number.MAX_SAFE_INTEGER and must remain exact BigInt!
+  // [P1-09] Reject ambiguous decimal commas ("1,5" MUST NOT become 15!)
+  assert.throws(() => parseUnits("1,5", FORT_DECIMALS), /Commas are not allowed/);
+  assert.throws(() => parseUnits("1,000", FORT_DECIMALS), /Commas are not allowed/);
+
   const value = parseUnits("1.5", FORT_DECIMALS);
   assert.equal(value, 1_500_000_000_000_000_000n);
   assert.equal(formatUnits(value, FORT_DECIMALS), "1.5");
   assert.equal(formatUnits(10_000_000_000_000_000_000n, FORT_DECIMALS), "10");
 
-  const body = {
+  // [P1-05] Two independent buyers sending identical amount/nonce/recipient get DISTINCT v3 tx hashes!
+  const sharedBody = {
     chain_id: DEFAULT_CHAIN_ID,
     gas_limit: 100_000,
     gas_price: 100n,
@@ -59,21 +69,32 @@ test("WebAuthnPrfWallet deterministic derivation, Bech32m fort1... address & exa
       },
     },
   };
-  const env = w1.signPublicTx(body);
-  const serialized = stringifyJsonWithBigInt(env);
+  const env1 = w1.signPublicTx(sharedBody);
+  const env2 = wAcct1.signPublicTx(sharedBody);
+  assert.equal(env1.body.kind.Public.sender, w1.address);
+  assert.equal(env2.body.kind.Public.sender, wAcct1.address);
+  const digest1 = hashPublicTxBody(env1.body);
+  const digest2 = hashPublicTxBody(env2.body);
+  assert.notEqual(bytesToHex(digest1), bytesToHex(digest2));
+
+  const serialized = stringifyJsonWithBigInt(env1);
   assert.ok(serialized.includes('"value":1500000000000000000,'));
-  const digest = hashPublicTxBody(body);
   assert.ok(
     verifyMlDsa65(
-      new Uint8Array(env.witness.PqSig.pubkey),
-      digest,
-      new Uint8Array(env.witness.PqSig.signature)
+      new Uint8Array(env1.witness.PqSig.pubkey),
+      digest1,
+      new Uint8Array(env1.witness.PqSig.signature)
     )
   );
+
+  // [P1-08] zeroize() wipes active TypedArray secret buffers
+  w2.zeroize();
+  assert.ok(w2.identity.seed.every((b) => b === 0));
+  assert.ok(w2.identity.secretKey.every((b) => b === 0));
+  assert.ok(w2.spendKey.every((b) => b === 0));
 });
 
-test("uint256 / int256 LE codecs, FIP-4 4-byte SHA3-256 selectors, FRC-165 & FRC-20 ABI", () => {
-  // uint256 / int256 full-width roundtrips
+test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 address vs tag32 separation", () => {
   const maxU256 = (1n << 256n) - 1n;
   assert.equal(decodeU256Le(u256le(maxU256)), maxU256);
   const negI256 = -(1n << 200n) - 12345n;
@@ -95,6 +116,17 @@ test("uint256 / int256 LE codecs, FIP-4 4-byte SHA3-256 selectors, FRC-165 & FRC
   const sup = encodeSupportsInterface(FRC20_INTERFACE_ID);
   assert.equal(bytesToHex(sup), "80ada41bb03c3088");
 
+  // [P1-09] parseTag32 MUST reject raw fort1... addresses; explicit contract-scoped helper succeeds!
+  const mockWallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x11), 0);
+  const contractAddr = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x22), 0).address;
+  assert.throws(() => parseTag32(mockWallet.address), /parseTag32 rejects raw fort1/);
+  const scopedTag = resolveFrc20RecipientTag(mockWallet.address, contractAddr);
+  assert.equal(scopedTag.length, 32);
+  assert.notEqual(bytesToHex(scopedTag), bytesToHex(mockWallet.identity.addressBytes));
+  const addrXfer = encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n);
+  assert.equal(addrXfer.length, 68);
+  assert.equal(bytesToHex(addrXfer.slice(4, 36)), bytesToHex(scopedTag));
+
   const init = encodeFrc20Init({
     name: "Fortitude Test Token",
     symbol: "tFRC20",
@@ -110,12 +142,12 @@ test("uint256 / int256 LE codecs, FIP-4 4-byte SHA3-256 selectors, FRC-165 & FRC
   assert.equal(bytesToHex(drip.slice(0, 4)), "786bbb90");
 
   const xfer = encodeFrc20Transfer(tag, 1_000n);
-  assert.equal(xfer.length, 68); // 4B selector + 32B tag32 + 32B uint256 LE
+  assert.equal(xfer.length, 68);
   assert.equal(bytesToHex(xfer.slice(0, 4)), "3b1f033a");
-  assert.equal(xfer[36], 0xe8); // 1000 & 0xff
-  assert.equal(xfer[37], 0x03); // 1000 >> 8
+  assert.equal(xfer[36], 0xe8);
+  assert.equal(xfer[37], 0x03);
 
   const keyHex = frc20BalanceStorageKeyHex(bytesToHex(tag));
-  assert.ok(keyHex.startsWith("623a")); // "b:"
+  assert.ok(keyHex.startsWith("623a"));
   assert.equal(keyHex.length, 68);
 });

@@ -14,7 +14,8 @@ const FORT_SIG_CONTEXT = te.encode("fort:sig:v1");
 const SPEND_PK_DOMAIN = te.encode("fort:spend-pk:v1:");
 const CALLTAG_SCOPED_DOMAIN = te.encode("fort:calltag:scoped:v1:");
 const CALLTAG_EPHEMERAL_DOMAIN = te.encode("fort:calltag:ephem:v1:");
-const TX_BODY_DOMAIN = te.encode("fort:tx:body:v2:");
+const TX_BODY_V2_DOMAIN = te.encode("fort:tx:body:v2:");
+const TX_BODY_V3_DOMAIN = te.encode("fort:tx:body:v3:");
 
 export function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -245,6 +246,8 @@ export interface StateKey {
 }
 
 export interface PublicTxBody {
+  /** Verified sender `fort1...` address bound into v3 tx signing & lookup ID (`[P1-05]`). */
+  sender?: string;
   nonce: number;
   to: string | null;
   value: number | bigint;
@@ -281,19 +284,23 @@ function encodeStateKeys(keys: StateKey[]): Uint8Array {
   return concatBytes(...parts);
 }
 
-/** Computes canonical binary SHA3-256 hash of a public `TxBody` (bit-for-bit identical to fort-node). */
+/** Computes canonical binary SHA3-256 hash of a public `TxBody` (bit-for-bit identical to fort-node v0.2.0). */
 export function hashPublicTxBody(body: TxBody): Uint8Array {
   const p = body.kind.Public;
+  const domain = p.sender ? TX_BODY_V3_DOMAIN : TX_BODY_V2_DOMAIN;
   const parts: Uint8Array[] = [
-    TX_BODY_DOMAIN,
+    domain,
     u64le(body.chain_id),
     u64le(body.gas_limit),
     u128le(body.gas_price),
     encodeStateKeys(body.read_set),
     encodeStateKeys(body.write_set),
     new Uint8Array([2]), // TxKind::Public tag
-    u64le(p.nonce),
   ];
+  if (p.sender) {
+    parts.push(decodeFortAddress(p.sender));
+  }
+  parts.push(u64le(p.nonce));
   if (p.to) {
     parts.push(new Uint8Array([1]));
     parts.push(decodeFortAddress(p.to));
@@ -306,21 +313,23 @@ export function hashPublicTxBody(body: TxBody): Uint8Array {
   return sha3_256(concatBytes(...parts));
 }
 
-/** Builds and signs a canonical ML-DSA-65 `TxEnvelope` ready for `POST /tx`. */
+/** Builds and signs a canonical v3 sender-bound ML-DSA-65 `TxEnvelope` ready for `POST /tx`. */
 export function signPublicTx(body: TxBody, keypair: FortKeypair): TxEnvelope {
-  const hash = hashPublicTxBody(body);
-  const sig = signMlDsa65(keypair.secretKey, hash);
-  return {
-    body: {
-      ...body,
-      gas_price: BigInt(body.gas_price),
-      kind: {
-        Public: {
-          ...body.kind.Public,
-          value: BigInt(body.kind.Public.value),
-        },
+  const boundBody: TxBody = {
+    ...body,
+    gas_price: BigInt(body.gas_price),
+    kind: {
+      Public: {
+        ...body.kind.Public,
+        sender: body.kind.Public.sender ?? keypair.address,
+        value: BigInt(body.kind.Public.value),
       },
     },
+  };
+  const hash = hashPublicTxBody(boundBody);
+  const sig = signMlDsa65(keypair.secretKey, hash);
+  return {
+    body: boundBody,
     witness: {
       PqSig: {
         sig_alg: "MlDsa65",

@@ -1,15 +1,15 @@
 {
   "name": "libfortitude",
-  "version": "0.1.2",
-  "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), FIR1 token ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
+  "version": "0.2.0",
+  "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), FRC-20 / FIP-4 ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
   "license": "MIT",
   "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
     }
   },
   "files": [

@@ -1,11 +1,19 @@
 import {
+  bytesToHex,
   decodeU128Le,
   decodeU256Le,
   hexToBytes,
   stringifyJsonWithBigInt,
   TxEnvelope,
 } from "./crypto.js";
+import { decodeFip4String } from "./abi.js";
 import {
+  encodeFrc20BalanceOf,
+  encodeFrc20Decimals,
+  encodeFrc20IconUrl,
+  encodeFrc20Name,
+  encodeFrc20Symbol,
+  encodeFrc20TotalSupply,
   frc20BalanceStorageKeyHex,
   Frc20Metadata,
   frc20MetaStorageKeyHex,
@@ -151,6 +159,37 @@ export class FortitudeRpcClient {
     return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`);
   }
 
+  getTxStatus(txHashHex: string): Promise<{ status: "finalized" | "included" | "failed" | "pending" | "unknown"; receipt?: TxReceipt }> {
+    return this.get(`/tx-status/${txHashHex.replace(/^0x/, "")}`);
+  }
+
+  /** Polls until a submitted transaction has an included/finalized/failed receipt (`[P1-06]`). */
+  async waitForReceipt(txHashHex: string, timeoutMs = 15_000, pollMs = 500): Promise<TxReceipt> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      try {
+        return await this.getReceipt(txHashHex);
+      } catch {
+        await new Promise((r) => setTimeout(r, pollMs));
+      }
+    }
+    throw new Error(`Timed out waiting for receipt of tx ${txHashHex}`);
+  }
+
+  /** Executes a deterministic read-only view call via `POST /call` (`[P1-07]`). */
+  async callContract(
+    contractAddress: string,
+    calldata: Uint8Array,
+    callerTagHex?: string
+  ): Promise<Uint8Array> {
+    const res = await this.post<{ output_hex: string }>("/call", {
+      to: contractAddress,
+      data_hex: bytesToHex(calldata),
+      caller_tag_hex: callerTagHex,
+    });
+    return hexToBytes(res.output_hex);
+  }
+
   async getStorage(contractAddress: string, keyHex: string): Promise<Uint8Array | null> {
     const res = await this.get<{ value_hex: string | null }>(
       `/storage/${encodeURIComponent(contractAddress)}/${keyHex.replace(/^0x/, "")}`
@@ -158,8 +197,19 @@ export class FortitudeRpcClient {
     return res.value_hex ? hexToBytes(res.value_hex) : null;
   }
 
-  /** Reads a holder's FRC-20 token balance directly from contract KV storage (`b:<owner_tag>`). */
+  /**
+   * Reads a holder's FRC-20 balance via deterministic read-only `balanceOf(tag32)` call first
+   * (guaranteed identical across Forlica & Rust contracts — `[P1-07]`), falling back to canonical
+   * `b:<tag32>` storage lookup if `/call` is unavailable.
+   */
   async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+    try {
+      const out = await this.callContract(contractAddress, encodeFrc20BalanceOf(ownerTag));
+      if (out.length === 32) return decodeU256Le(out);
+      if (out.length === 16) return decodeU128Le(out);
+    } catch {
+      // Fallback to direct canonical KV storage read
+    }
     const keyHex = frc20BalanceStorageKeyHex(ownerTag);
     const val = await this.getStorage(contractAddress, keyHex);
     if (!val) return 0n;
@@ -168,28 +218,49 @@ export class FortitudeRpcClient {
     return 0n;
   }
 
-  /** Reads canonical FRC-20 metadata (`name`, `symbol`, `decimals`, SVG `iconUrl`, `totalSupply`) directly from storage. */
+  /**
+   * Reads canonical FRC-20 metadata via deterministic read-only `POST /call` getters first
+   * (works identically on Forlica & Rust contracts — `[P1-07]`), falling back to canonical `m:*` keys.
+   */
   async getFrc20Metadata(contractAddress: string): Promise<Frc20Metadata> {
-    const td = new TextDecoder();
-    const [nameB, symB, decB, iconB, supB] = await Promise.all([
-      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name")),
-      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:sym")),
-      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:dec")),
-      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:icon")),
-      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:supply")),
-    ]);
-    return {
-      name: nameB ? td.decode(nameB) : "",
-      symbol: symB ? td.decode(symB) : "",
-      decimals: decB && decB.length > 0 ? decB[0] : 18,
-      iconUrl: iconB ? td.decode(iconB) : "",
-      totalSupply:
-        supB && supB.length === 32
-          ? decodeU256Le(supB)
-          : supB && supB.length === 16
-          ? decodeU128Le(supB)
-          : 0n,
-    };
+    try {
+      const [nameB, symB, decB, iconB, supB] = await Promise.all([
+        this.callContract(contractAddress, encodeFrc20Name()),
+        this.callContract(contractAddress, encodeFrc20Symbol()),
+        this.callContract(contractAddress, encodeFrc20Decimals()),
+        this.callContract(contractAddress, encodeFrc20IconUrl()),
+        this.callContract(contractAddress, encodeFrc20TotalSupply()),
+      ]);
+      return {
+        name: decodeFip4String(nameB).value,
+        symbol: decodeFip4String(symB).value,
+        decimals: decB.length > 0 ? decB[0] : 18,
+        iconUrl: decodeFip4String(iconB).value,
+        totalSupply:
+          supB.length === 32 ? decodeU256Le(supB) : supB.length === 16 ? decodeU128Le(supB) : 0n,
+      };
+    } catch {
+      const td = new TextDecoder();
+      const [nameB, symB, decB, iconB, supB] = await Promise.all([
+        this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name")),
+        this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:sym")),
+        this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:dec")),
+        this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:icon")),
+        this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:supply")),
+      ]);
+      return {
+        name: nameB ? td.decode(nameB) : "",
+        symbol: symB ? td.decode(symB) : "",
+        decimals: decB && decB.length > 0 ? decB[0] : 18,
+        iconUrl: iconB ? td.decode(iconB) : "",
+        totalSupply:
+          supB && supB.length === 32
+            ? decodeU256Le(supB)
+            : supB && supB.length === 16
+            ? decodeU128Le(supB)
+            : 0n,
+      };
+    }
   }
 
   /** @deprecated Use `getFrc20Balance`. */

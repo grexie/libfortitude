@@ -4,7 +4,7 @@
  */
 
 import { encodeFip4String, fip4Selector, frc165InterfaceId } from "./abi.js";
-import { concatBytes, decodeFortAddress, hexToBytes, u256le, u64le } from "./crypto.js";
+import { concatBytes, derivePublicCallerTag, hexToBytes, u256le, u64le } from "./crypto.js";
 
 const te = new TextEncoder();
 
@@ -24,18 +24,51 @@ export const FRC20_SIGNATURES = [
 /** Canonical FRC-165 interface ID for FRC-20 (`0xb03c3088`). */
 export const FRC20_INTERFACE_ID = frc165InterfaceId(FRC20_SIGNATURES);
 
+/**
+ * Parses a raw 32-byte FRC-20 holder `tag32` (32-byte `Uint8Array` or 64-char hex string).
+ * Strictly rejects `fort1...` Bech32m addresses (`[P1-09]`): call `resolveFrc20RecipientTag(addr, contractAddr)`
+ * or `encodeFrc20TransferToAddress(addr, contractAddr, amount)` to convert a public address into its
+ * contract-scoped holder tag safely.
+ */
 export function parseTag32(tag: Uint8Array | string): Uint8Array {
   let bytes: Uint8Array;
   if (typeof tag === "string") {
     const trimmed = tag.trim();
-    bytes = trimmed.toLowerCase().startsWith("fort1")
-      ? decodeFortAddress(trimmed)
-      : hexToBytes(trimmed);
+    if (trimmed.toLowerCase().startsWith("fort1")) {
+      throw new Error(
+        "parseTag32 rejects raw fort1... addresses to prevent wrong-key sends; use resolveFrc20RecipientTag(address, contractAddress) or encodeFrc20TransferToAddress(...)"
+      );
+    }
+    bytes = hexToBytes(trimmed);
   } else {
     bytes = tag;
   }
   if (bytes.length !== 32) throw new Error("FRC-20 tag32 must be exactly 32 bytes");
   return bytes;
+}
+
+/**
+ * Safely resolves either a public `fort1...` address (deriving its contract-scoped `caller_tag`
+ * against `contractAddress`) OR an explicit 64-char hex / 32-byte raw `tag32` (`[P1-09]`).
+ */
+export function resolveFrc20RecipientTag(
+  recipient: Uint8Array | string,
+  contractAddress: string
+): Uint8Array {
+  if (typeof recipient === "string" && recipient.trim().toLowerCase().startsWith("fort1")) {
+    return derivePublicCallerTag(recipient.trim(), contractAddress);
+  }
+  return parseTag32(recipient);
+}
+
+/** Encodes `transfer(tag32,uint256)` safely for a public `fort1...` recipient address (`[P1-09]`). */
+export function encodeFrc20TransferToAddress(
+  toAddress: string,
+  contractAddress: string,
+  amount: bigint
+): Uint8Array {
+  const tag = resolveFrc20RecipientTag(toAddress, contractAddress);
+  return encodeFrc20Transfer(tag, amount);
 }
 
 /** Encodes `init(string,string,u8,string,uint256,tag32)` (`0x012306a7`). */

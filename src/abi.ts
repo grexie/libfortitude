@@ -74,11 +74,19 @@ export function formatUnits(raw: bigint, decimals = 18, maxFrac = 6): string {
   return fracStr ? `${prefix}${wholeStr}.${fracStr}` : `${prefix}${wholeStr}`;
 }
 
-/** Parses a human-readable decimal string (e.g. `"1.5"`) into exact base-unit `bigint`. */
+/**
+ * Parses a human-readable decimal string (e.g. `"1.5"`) into exact base-unit `bigint`.
+ * Strictly rejects commas and ambiguous locale separators (e.g. `"1,5"`) to prevent 10x input errors (`[P1-09]`).
+ */
 export function parseUnits(input: string, decimals = 18): bigint {
-  const clean = String(input || "").trim().replace(/,/g, "");
+  const clean = String(input || "").trim();
+  if (clean.includes(",")) {
+    throw new Error(
+      "Commas are not allowed in amounts (ambiguous decimal/thousands separator); use digits and optional '.' (e.g. 1.5)"
+    );
+  }
   if (!/^\d+(\.\d+)?$/.test(clean)) {
-    throw new Error("Enter a valid positive decimal number");
+    throw new Error("Enter a valid positive decimal number using digits and optional '.'");
   }
   const [wholePart, fracPart = ""] = clean.split(".");
   if (fracPart.length > decimals) {

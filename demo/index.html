@@ -15,7 +15,7 @@
       <a class="brand" href="https://fortitude.grexie.com">
         <img src="/logo.png" alt="Fortitude" width="30" height="30" />
         <span>Fortitude Wallet</span>
-        <span class="pill">v0.1.2 Testnet</span>
+        <span class="pill">v0.2.0 Testnet</span>
       </a>
       <div class="net-chip" id="net-chip">
         <span class="dot" id="net-dot"></span>
@@ -83,11 +83,17 @@
 
       <!-- Send Panel -->
       <div class="panel active" id="panel-send">
+        <div class="kv-box" style="margin-bottom:12px;border-color:rgba(168,85,247,0.35);">
+          <div class="kv-label">PUBLIC TRANSACTION NOTICE (v0.2.0 TESTNET)</div>
+          <div class="kv-val" style="font-size:12px;line-height:1.45;">
+            Browser sends sign <strong>public ML-DSA-65</strong> transactions: sender address, recipient, amount, and calldata are visible on-chain (shielded mock proofs are disabled on shared v0.2.0 networks).
+          </div>
+        </div>
         <div class="field">
           <label for="send-asset">Asset</label>
           <select id="send-asset">
-            <option value="FORT">Native FORT (ML-DSA-65 signed tx)</option>
-            <option value="FRC20" id="opt-frc20">FRC-20 Test Token (tFRC20 · FIP-4 selector)</option>
+            <option value="FORT">Native FORT (Public ML-DSA-65 · 18 decimals)</option>
+            <option value="FRC20" id="opt-frc20">FRC-20 Test Token (tFRC20 · Public ML-DSA-65 · 18 decimals)</option>
           </select>
         </div>
         <div class="field">
@@ -95,11 +101,15 @@
           <input id="send-to" type="text" placeholder="fort1..." spellcheck="false" autocapitalize="off" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="send-amount" id="send-amount-label">Amount (FORT, 18 decimals)</label>
+          <label for="send-amount" id="send-amount-label">Amount (FORT, 18 decimals — use '.' not ',')</label>
           <input id="send-amount" type="text" inputmode="decimal" value="1" />
         </div>
-        <button class="btn btn-primary full" id="btn-send-tx" type="button">Sign with ML-DSA-65 &amp; Broadcast</button>
-        <pre class="console" id="tx-console">Ready to sign post-quantum transactions locally in-browser.</pre>
+        <div class="kv-box" id="tx-preview" style="margin-bottom:12px;font-size:12px;">
+          <div class="kv-label">PRE-SIGN SUMMARY (PUBLIC TX)</div>
+          <div class="kv-val" id="tx-preview-text">Enter recipient &amp; amount to preview normalized transfer details before signing.</div>
+        </div>
+        <button class="btn btn-primary full" id="btn-send-tx" type="button">Sign Public Tx with ML-DSA-65 &amp; Broadcast</button>
+        <pre class="console" id="tx-console">Ready to sign public ML-DSA-65 transactions locally in-browser.</pre>
       </div>
 
       <!-- Shielded & Keys Panel -->
@@ -141,6 +151,6 @@
     </footer>
   </main>
 
-  <script type="module" src="/demo.js?v=0.1.2-7"></script>
+  <script type="module" src="/demo.js?v=0.2.0-1"></script>
 </body>
 </html>

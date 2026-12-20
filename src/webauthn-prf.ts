@@ -28,6 +28,9 @@ import {
   u32le,
 } from "./crypto.js";
 
+/** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 (`[P1-08]`). */
+export const WEBAUTHN_PRF_DERIVATION_VERSION = "v1" as const;
+
 const te = new TextEncoder();
 const PRF_SALT_DOMAIN = te.encode("fortitude:webauthn:prf:v1");
 const DERIV_IDENTITY_DOMAIN = te.encode("fort:wallet:mldsa65:v1:");
@@ -66,6 +69,7 @@ function fromBase64Url(str: string): Uint8Array {
  * (or a 32-byte master seed for headless CLI/testing/fallback environments).
  */
 export class WebAuthnPrfWallet {
+  public readonly derivationVersion = WEBAUTHN_PRF_DERIVATION_VERSION;
   public readonly accountIndex: number;
   public readonly identity: FortKeypair;
   public readonly viewing: FortKemKeypair;
@@ -258,5 +262,18 @@ export class WebAuthnPrfWallet {
   /** Signs a transparent `TxBody` using the wallet's ML-DSA-65 identity key. */
   signPublicTx(body: TxBody): TxEnvelope {
     return signPublicTx(body, this.identity);
+  }
+
+  /**
+   * Best-effort in-place zeroization of active secret `Uint8Array` buffers (`[P1-08]`).
+   * Note: JavaScript runtimes and garbage collectors cannot guarantee immediate erasure of
+   * transient copies outside typed arrays; treat this as defense-in-depth on wallet lock.
+   */
+  zeroize(): void {
+    this.identity.seed.fill(0);
+    this.identity.secretKey.fill(0);
+    this.viewing.seed.fill(0);
+    this.viewing.decapsulationKey.fill(0);
+    this.spendKey.fill(0);
   }
 }

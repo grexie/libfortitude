@@ -7,8 +7,9 @@ import {
   formatUnits,
   FortitudeRpcClient,
   parseUnits,
+  resolveFrc20RecipientTag,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.1.2-7";
+} from "/libfortitude.browser.js?v=0.2.0-1";
 
 let wallet = null;
 let rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
@@ -194,10 +195,14 @@ $("btn-ephemeral-wallet").addEventListener("click", () => {
 });
 
 $("btn-lock").addEventListener("click", () => {
+  if (wallet && typeof wallet.zeroize === "function") {
+    wallet.zeroize();
+  }
   wallet = null;
   $("view-unlocked").classList.add("hidden");
   $("view-locked").classList.remove("hidden");
-  $("auth-status").textContent = "Wallet locked — private keys cleared from memory.";
+  $("auth-status").textContent =
+    "Wallet locked — active secret TypedArray buffers zeroized (JS GC may retain transient copies briefly).";
 });
 
 $("btn-copy-addr").addEventListener("click", async () => {
@@ -256,17 +261,39 @@ $("btn-drip-fir1").addEventListener("click", async () => {
   }
 });
 
-function syncAmountLabel(resetValue = false) {
-  const isFrc20 = $("send-asset").value === "FRC20";
-  $("send-amount-label").textContent = isFrc20
-    ? `Amount (${frc20Meta.symbol} tokens, ${frc20Meta.decimals} decimals)`
-    : `Amount (FORT, ${FORT_DECIMALS} decimals)`;
-  if (resetValue) {
-    $("send-amount").value = isFrc20 ? "100" : "1";
+function updateTxPreview() {
+  const el = $("tx-preview-text");
+  if (!el) return;
+  const asset = $("send-asset").value;
+  const to = ($("send-to").value || "").trim();
+  const rawInput = ($("send-amount").value || "").trim();
+  const isFrc20 = asset === "FRC20";
+  const dec = isFrc20 ? frc20Meta.decimals : FORT_DECIMALS;
+  const sym = isFrc20 ? frc20Meta.symbol : "FORT";
+  const estGas = isFrc20 ? "1,500,000 gas cap @ 100 base units/gas" : "21,000+ gas @ 100 base units/gas";
+  try {
+    const base = parseUnits(rawInput, dec);
+    const norm = formatUnits(base, dec, 6);
+    el.textContent = `PUBLIC TX · ${norm} ${sym} → ${to ? shortAddr(to) : "(enter recipient)"} · Chain ${chainId} · Est. fee: ${estGas}`;
+  } catch (e) {
+    el.textContent = `Invalid amount: ${e.message}`;
   }
 }
 
+function syncAmountLabel(resetValue = false) {
+  const isFrc20 = $("send-asset").value === "FRC20";
+  $("send-amount-label").textContent = isFrc20
+    ? `Amount (${frc20Meta.symbol} tokens, ${frc20Meta.decimals} decimals — use '.' not ',')`
+    : `Amount (FORT, ${FORT_DECIMALS} decimals — use '.' not ',')`;
+  if (resetValue) {
+    $("send-amount").value = isFrc20 ? "100" : "1";
+  }
+  updateTxPreview();
+}
+
 $("send-asset").addEventListener("change", () => syncAmountLabel(true));
+$("send-to").addEventListener("input", updateTxPreview);
+$("send-amount").addEventListener("input", updateTxPreview);
 syncAmountLabel(false);
 
 $("btn-send-tx").addEventListener("click", async () => {
@@ -277,42 +304,42 @@ $("btn-send-tx").addEventListener("click", async () => {
   try {
     if (!to) throw new Error("Enter a valid recipient address or 64-char hex FRC-20 tag.");
     let body;
-    let displayAmt = rawInput;
+    let displayAmt = "";
     if (asset === "FRC20") {
       if (!frc20Contract) throw new Error("FRC-20 contract address unknown on this RPC");
       const amountBase = parseUnits(rawInput, frc20Meta.decimals);
       if (amountBase <= 0n) throw new Error(`Enter a positive ${frc20Meta.symbol} amount.`);
-      const recipientTag = to.toLowerCase().startsWith("fort1")
-        ? derivePublicCallerTag(to, frc20Contract)
-        : to;
+      const recipientTag = resolveFrc20RecipientTag(to, frc20Contract);
       const calldata = encodeFrc20Transfer(recipientTag, amountBase);
       body = {
         chain_id: chainId,
         gas_limit: 1_500_000,
-        gas_price: 100,
+        gas_price: 100n,
         read_set: [],
         write_set: [],
         kind: {
           Public: {
+            sender: wallet.address,
             nonce: currentNonce,
             to: frc20Contract,
-            value: 0,
+            value: 0n,
             data: Array.from(calldata),
           },
         },
       };
-      displayAmt = `${rawInput} ${frc20Meta.symbol}`;
+      displayAmt = `${formatUnits(amountBase, frc20Meta.decimals, 6)} ${frc20Meta.symbol}`;
     } else {
       const amountBase = parseUnits(rawInput, FORT_DECIMALS);
       if (amountBase <= 0n) throw new Error("Enter a positive FORT amount.");
       body = {
         chain_id: chainId,
         gas_limit: 100_000,
-        gas_price: 100,
+        gas_price: 100n,
         read_set: [],
         write_set: [],
         kind: {
           Public: {
+            sender: wallet.address,
             nonce: currentNonce,
             to,
             value: amountBase,
@@ -320,14 +347,26 @@ $("btn-send-tx").addEventListener("click", async () => {
           },
         },
       };
-      displayAmt = `${rawInput} FORT`;
+      displayAmt = `${formatUnits(amountBase, FORT_DECIMALS, 6)} FORT`;
     }
-    logConsole("Signing transaction locally with NIST ML-DSA-65…");
+    logConsole(`Signing PUBLIC v3 transaction (${displayAmt}) locally with NIST ML-DSA-65…`);
     const env = wallet.signPublicTx(body);
     const resp = await rpc.submitTx(env);
-    logConsole(resp);
-    addActivity(`Sent ${displayAmt}`, `tx: ${resp.tx_hash}`);
-    setTimeout(() => refreshBalances(false), 1200);
+    logConsole({ status: "pending", ...resp });
+    addActivity(`Pending (Public): ${displayAmt}`, `tx: ${resp.tx_hash}`);
+    try {
+      const receipt = await rpc.waitForReceipt(resp.tx_hash, 12_000, 400);
+      if (receipt.success) {
+        logConsole({ status: "confirmed", block_height: receipt.block_height, tx_hash: resp.tx_hash, fuel_consumed: receipt.fuel_consumed });
+        addActivity(`Confirmed (Block #${receipt.block_height}): ${displayAmt}`, `tx: ${resp.tx_hash}`);
+      } else {
+        logConsole({ status: "failed", block_height: receipt.block_height, reason: receipt.status, tx_hash: resp.tx_hash });
+        addActivity(`Failed (Block #${receipt.block_height}): ${displayAmt}`, `reason: ${receipt.status}`);
+      }
+    } catch (pollErr) {
+      logConsole(`Submitted (tx ${resp.tx_hash}); receipt pending: ${pollErr.message}`);
+    }
+    refreshBalances(false);
   } catch (e) {
     logConsole(`Send failed: ${e.message}`);
   }
