@@ -55,3 +55,35 @@ export function encodeSupportsInterface(interfaceId: Uint8Array): Uint8Array {
   if (interfaceId.length !== 4) throw new Error("FRC-165 interfaceId must be 4 bytes");
   return concatBytes(fip4Selector("supportsInterface(bytes4)"), interfaceId);
 }
+
+/** Formats an integer base-unit `bigint` as a decimal string (e.g. 18 decimals for FORT & tFRC20). */
+export function formatUnits(raw: bigint, decimals = 18, maxFrac = 6): string {
+  const neg = raw < 0n;
+  const abs = neg ? -raw : raw;
+  const base = 10n ** BigInt(decimals);
+  const whole = abs / base;
+  const frac = abs % base;
+  const wholeStr = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const prefix = neg ? "-" : "";
+  if (decimals === 0 || frac === 0n) return `${prefix}${wholeStr}`;
+  const fracStr = frac
+    .toString()
+    .padStart(decimals, "0")
+    .slice(0, maxFrac)
+    .replace(/0+$/, "");
+  return fracStr ? `${prefix}${wholeStr}.${fracStr}` : `${prefix}${wholeStr}`;
+}
+
+/** Parses a human-readable decimal string (e.g. `"1.5"`) into exact base-unit `bigint`. */
+export function parseUnits(input: string, decimals = 18): bigint {
+  const clean = String(input || "").trim().replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(clean)) {
+    throw new Error("Enter a valid positive decimal number");
+  }
+  const [wholePart, fracPart = ""] = clean.split(".");
+  if (fracPart.length > decimals) {
+    throw new Error(`At most ${decimals} decimal places allowed`);
+  }
+  const paddedFrac = fracPart.padEnd(decimals, "0");
+  return BigInt(wholePart) * 10n ** BigInt(decimals) + BigInt(paddedFrac || "0");
+}

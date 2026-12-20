@@ -3,7 +3,6 @@
  * @deprecated Prefer importing `encodeFrc20*`, `frc20BalanceStorageKeyHex`, and `encodeTestnetFaucetDrip` from `frc20.js`.
  */
 export {
-  decodeU128Le,
   encodeFrc20Allowance as encodeFir1Allowance,
   encodeFrc20Approve as encodeFir1Approve,
   encodeFrc20BalanceOf as encodeFir1BalanceOf,

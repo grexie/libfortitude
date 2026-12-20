@@ -6,6 +6,7 @@ import { bech32m } from "@scure/base";
 
 export const FORT_ADDRESS_HRP = "fort";
 export const DEFAULT_CHAIN_ID = 4077;
+export const FORT_DECIMALS = 18;
 
 const te = new TextEncoder();
 const ADDR_DOMAIN_SEP = te.encode("fort:addr:v1:");
@@ -61,6 +62,61 @@ export function u128le(n: bigint | number): Uint8Array {
     v >>= 8n;
   }
   return b;
+}
+
+export function decodeU128Le(bytes: Uint8Array): bigint {
+  if (bytes.length !== 16) throw new Error("expected 16-byte u128 LE");
+  let v = 0n;
+  for (let i = 15; i >= 0; i--) {
+    v = (v << 8n) | BigInt(bytes[i]);
+  }
+  return v;
+}
+
+export function u256le(n: bigint | number): Uint8Array {
+  let v = BigInt(n);
+  if (v < 0n || v >= 1n << 256n) throw new Error("uint256 out of range");
+  const b = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) {
+    b[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return b;
+}
+
+export function decodeU256Le(bytes: Uint8Array): bigint {
+  if (bytes.length !== 32) throw new Error("expected 32-byte uint256 LE");
+  let v = 0n;
+  for (let i = 31; i >= 0; i--) {
+    v = (v << 8n) | BigInt(bytes[i]);
+  }
+  return v;
+}
+
+export function i256le(n: bigint | number): Uint8Array {
+  let v = BigInt(n);
+  const min = -(1n << 255n);
+  const max = (1n << 255n) - 1n;
+  if (v < min || v > max) throw new Error("int256 out of range");
+  if (v < 0n) v = (1n << 256n) + v;
+  return u256le(v);
+}
+
+export function decodeI256Le(bytes: Uint8Array): bigint {
+  const u = decodeU256Le(bytes);
+  return u >= 1n << 255n ? u - (1n << 256n) : u;
+}
+
+/**
+ * Serializes a JSON object while emitting `bigint` fields as exact unquoted JSON integers
+ * (preserves full 18-decimal `u128`/`uint256` precision above `Number.MAX_SAFE_INTEGER`).
+ */
+export function stringifyJsonWithBigInt(value: unknown): string {
+  const SENTINEL = "__FORT_BIGINT__";
+  const raw = JSON.stringify(value, (_k, v) =>
+    typeof v === "bigint" ? `${SENTINEL}${v.toString()}${SENTINEL}` : v
+  );
+  return raw.replace(new RegExp(`"${SENTINEL}(-?\\d+)${SENTINEL}"`, "g"), "$1");
 }
 
 export function sha3256(data: Uint8Array): Uint8Array {
@@ -257,11 +313,11 @@ export function signPublicTx(body: TxBody, keypair: FortKeypair): TxEnvelope {
   return {
     body: {
       ...body,
-      gas_price: Number(body.gas_price),
+      gas_price: BigInt(body.gas_price),
       kind: {
         Public: {
           ...body.kind.Public,
-          value: Number(body.kind.Public.value),
+          value: BigInt(body.kind.Public.value),
         },
       },
     },

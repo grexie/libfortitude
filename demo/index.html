@@ -91,12 +91,12 @@
           </select>
         </div>
         <div class="field">
-          <label for="send-to">Recipient (<code>fort1...</code> or 64-char hex FIR1 tag)</label>
+          <label for="send-to">Recipient (<code>fort1...</code> or 64-char hex FRC-20 tag)</label>
           <input id="send-to" type="text" placeholder="fort1..." spellcheck="false" autocapitalize="off" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="send-amount" id="send-amount-label">Amount (base FORT units)</label>
-          <input id="send-amount" type="text" inputmode="decimal" value="1000000" />
+          <label for="send-amount" id="send-amount-label">Amount (FORT, 18 decimals)</label>
+          <input id="send-amount" type="text" inputmode="decimal" value="1" />
         </div>
         <button class="btn btn-primary full" id="btn-send-tx" type="button">Sign with ML-DSA-65 &amp; Broadcast</button>
         <pre class="console" id="tx-console">Ready to sign post-quantum transactions locally in-browser.</pre>
@@ -141,6 +141,6 @@
     </footer>
   </main>
 
-  <script type="module" src="/demo.js?v=0.1.2-6"></script>
+  <script type="module" src="/demo.js?v=0.1.2-7"></script>
 </body>
 </html>

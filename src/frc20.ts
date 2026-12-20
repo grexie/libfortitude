@@ -1,10 +1,10 @@
 /**
- * FRC-20 — Fortitude Fungible Token Standard (+ FRC-165 + Separate Testnet Faucet Extension).
+ * FRC-20 — Fortitude Fungible Token Standard (uint256, FRC-165, Forlica base spec).
  * Uses canonical FIP-4 4-byte SHA3-256 method selectors (`SHA3-256(signature)[0..4]`).
  */
 
 import { encodeFip4String, fip4Selector, frc165InterfaceId } from "./abi.js";
-import { concatBytes, decodeFortAddress, hexToBytes, u128le, u64le } from "./crypto.js";
+import { concatBytes, decodeFortAddress, hexToBytes, u256le, u64le } from "./crypto.js";
 
 const te = new TextEncoder();
 
@@ -15,13 +15,13 @@ export const FRC20_SIGNATURES = [
   "iconUrl()",
   "totalSupply()",
   "balanceOf(tag32)",
-  "transfer(tag32,u128)",
-  "approve(tag32,u128)",
+  "transfer(tag32,uint256)",
+  "approve(tag32,uint256)",
   "allowance(tag32,tag32)",
-  "transferFrom(tag32,tag32,u128)",
+  "transferFrom(tag32,tag32,uint256)",
 ] as const;
 
-/** Canonical FRC-165 interface ID for FRC-20 (`0x786fdb69`). */
+/** Canonical FRC-165 interface ID for FRC-20 (`0xb03c3088`). */
 export const FRC20_INTERFACE_ID = frc165InterfaceId(FRC20_SIGNATURES);
 
 export function parseTag32(tag: Uint8Array | string): Uint8Array {
@@ -38,16 +38,7 @@ export function parseTag32(tag: Uint8Array | string): Uint8Array {
   return bytes;
 }
 
-export function decodeU128Le(bytes: Uint8Array): bigint {
-  if (bytes.length !== 16) throw new Error("expected 16-byte u128 LE");
-  let v = 0n;
-  for (let i = 15; i >= 0; i--) {
-    v = (v << 8n) | BigInt(bytes[i]);
-  }
-  return v;
-}
-
-/** Encodes `init(string,string,u8,string,u128,tag32)` (`0x889e6831`). */
+/** Encodes `init(string,string,u8,string,uint256,tag32)` (`0x012306a7`). */
 export function encodeFrc20Init(params: {
   name: string;
   symbol: string;
@@ -57,12 +48,12 @@ export function encodeFrc20Init(params: {
   initialHolder: Uint8Array | string;
 }): Uint8Array {
   return concatBytes(
-    fip4Selector("init(string,string,u8,string,u128,tag32)"),
+    fip4Selector("init(string,string,u8,string,uint256,tag32)"),
     encodeFip4String(params.name),
     encodeFip4String(params.symbol),
     new Uint8Array([params.decimals & 0xff]),
     encodeFip4String(params.iconUrl),
-    u128le(params.initialSupply),
+    u256le(params.initialSupply),
     parseTag32(params.initialHolder)
   );
 }
@@ -92,11 +83,11 @@ export function encodeFrc20BalanceOf(ownerTag: Uint8Array | string): Uint8Array 
 }
 
 export function encodeFrc20Transfer(toTag: Uint8Array | string, amount: bigint): Uint8Array {
-  return concatBytes(fip4Selector("transfer(tag32,u128)"), parseTag32(toTag), u128le(amount));
+  return concatBytes(fip4Selector("transfer(tag32,uint256)"), parseTag32(toTag), u256le(amount));
 }
 
 export function encodeFrc20Approve(spenderTag: Uint8Array | string, amount: bigint): Uint8Array {
-  return concatBytes(fip4Selector("approve(tag32,u128)"), parseTag32(spenderTag), u128le(amount));
+  return concatBytes(fip4Selector("approve(tag32,uint256)"), parseTag32(spenderTag), u256le(amount));
 }
 
 export function encodeFrc20Allowance(
@@ -116,24 +107,24 @@ export function encodeFrc20TransferFrom(
   amount: bigint
 ): Uint8Array {
   return concatBytes(
-    fip4Selector("transferFrom(tag32,tag32,u128)"),
+    fip4Selector("transferFrom(tag32,tag32,uint256)"),
     parseTag32(fromTag),
     parseTag32(toTag),
-    u128le(amount)
+    u256le(amount)
   );
 }
 
 /**
  * Non-standard Testnet-Only Faucet Extension (NOT part of core FRC-20):
- * `configureFaucet(u128,u64)` (`0xd434e8e8`).
+ * `configureFaucet(uint256,u64)` (`0x052d988e`).
  */
 export function encodeTestnetConfigureFaucet(
   dripAmount: bigint,
   cooldownBlocks: bigint | number
 ): Uint8Array {
   return concatBytes(
-    fip4Selector("configureFaucet(u128,u64)"),
-    u128le(dripAmount),
+    fip4Selector("configureFaucet(uint256,u64)"),
+    u256le(dripAmount),
     u64le(cooldownBlocks)
   );
 }

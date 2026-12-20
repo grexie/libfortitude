@@ -1,6 +1,11 @@
-import { hexToBytes, TxEnvelope } from "./crypto.js";
 import {
   decodeU128Le,
+  decodeU256Le,
+  hexToBytes,
+  stringifyJsonWithBigInt,
+  TxEnvelope,
+} from "./crypto.js";
+import {
   frc20BalanceStorageKeyHex,
   Frc20Metadata,
   frc20MetaStorageKeyHex,
@@ -103,7 +108,7 @@ export class FortitudeRpcClient {
     const res = await fetch(`${this.rpcUrl}${path}`, {
       method: "POST",
       headers: this.headers(true),
-      body: JSON.stringify(body),
+      body: stringifyJsonWithBigInt(body),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -120,8 +125,17 @@ export class FortitudeRpcClient {
     return this.get("/status");
   }
 
-  getAccount(address: string): Promise<AccountState> {
-    return this.get(`/account/${encodeURIComponent(address)}`);
+  async getAccount(address: string): Promise<AccountState> {
+    const path = `/account/${encodeURIComponent(address)}`;
+    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers() });
+    const text = await res.text();
+    // Quote large u128 `balance` integers before JSON.parse so 18-decimal FORT balances never lose precision!
+    const safeText = text.replace(/"balance"\s*:\s*(\d+)/g, '"balance":"$1"');
+    const data = JSON.parse(safeText);
+    if (!res.ok) {
+      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
+    }
+    return data as AccountState;
   }
 
   getBlock(height: number, opts: { witnesses?: boolean } = {}): Promise<any> {
@@ -148,8 +162,10 @@ export class FortitudeRpcClient {
   async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
     const keyHex = frc20BalanceStorageKeyHex(ownerTag);
     const val = await this.getStorage(contractAddress, keyHex);
-    if (!val || val.length !== 16) return 0n;
-    return decodeU128Le(val);
+    if (!val) return 0n;
+    if (val.length === 32) return decodeU256Le(val);
+    if (val.length === 16) return decodeU128Le(val);
+    return 0n;
   }
 
   /** Reads canonical FRC-20 metadata (`name`, `symbol`, `decimals`, SVG `iconUrl`, `totalSupply`) directly from storage. */
@@ -167,7 +183,12 @@ export class FortitudeRpcClient {
       symbol: symB ? td.decode(symB) : "",
       decimals: decB && decB.length > 0 ? decB[0] : 18,
       iconUrl: iconB ? td.decode(iconB) : "",
-      totalSupply: supB && supB.length === 16 ? decodeU128Le(supB) : 0n,
+      totalSupply:
+        supB && supB.length === 32
+          ? decodeU256Le(supB)
+          : supB && supB.length === 16
+          ? decodeU128Le(supB)
+          : 0n,
     };
   }
 

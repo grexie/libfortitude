@@ -3,9 +3,12 @@ import {
   DEFAULT_CHAIN_ID,
   derivePublicCallerTag,
   encodeFrc20Transfer,
+  FORT_DECIMALS,
+  formatUnits,
   FortitudeRpcClient,
+  parseUnits,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.1.2-6";
+} from "/libfortitude.browser.js?v=0.1.2-7";
 
 let wallet = null;
 let rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
@@ -21,31 +24,6 @@ const $ = (id) => document.getElementById(id);
 
 function shortAddr(addr) {
   return addr.length > 20 ? `${addr.slice(0, 12)}…${addr.slice(-6)}` : addr;
-}
-
-function formatUnits(rawBigInt, decimals, maxFrac = 4) {
-  const base = 10n ** BigInt(decimals);
-  const whole = rawBigInt / base;
-  const frac = rawBigInt % base;
-  const wholeStr = whole.toLocaleString();
-  if (frac === 0n) return wholeStr;
-  const fracStr = frac
-    .toString()
-    .padStart(decimals, "0")
-    .slice(0, maxFrac)
-    .replace(/0+$/, "");
-  return fracStr ? `${wholeStr}.${fracStr}` : wholeStr;
-}
-
-function parseUnits(input, decimals) {
-  const clean = String(input || "").trim().replace(/,/g, "");
-  if (!/^\d+(\.\d+)?$/.test(clean)) throw new Error("Enter a valid positive number");
-  const [wholePart, fracPart = ""] = clean.split(".");
-  if (fracPart.length > decimals) {
-    throw new Error(`At most ${decimals} decimal places allowed`);
-  }
-  const paddedFrac = fracPart.padEnd(decimals, "0");
-  return BigInt(wholePart) * 10n ** BigInt(decimals) + BigInt(paddedFrac || "0");
 }
 
 function logConsole(msg) {
@@ -145,8 +123,8 @@ async function refreshBalances(withNetworkCheck = true) {
     try {
       const acct = await rpc.getAccount(wallet.address);
       currentNonce = Number(acct.nonce || 0);
-      const bal = BigInt(acct.balance || 0);
-      $("bal-fort").textContent = `${bal.toLocaleString()} base FORT`;
+      const bal = BigInt(acct.balance || "0");
+      $("bal-fort").textContent = `${formatUnits(bal, FORT_DECIMALS, 6)} FORT`;
       $("acct-nonce").textContent = `Nonce ${currentNonce}`;
     } catch (e) {
       logConsole(`Balance query error: ${e.message}`);
@@ -282,9 +260,9 @@ function syncAmountLabel(resetValue = false) {
   const isFrc20 = $("send-asset").value === "FRC20";
   $("send-amount-label").textContent = isFrc20
     ? `Amount (${frc20Meta.symbol} tokens, ${frc20Meta.decimals} decimals)`
-    : "Amount (base FORT units)";
+    : `Amount (FORT, ${FORT_DECIMALS} decimals)`;
   if (resetValue) {
-    $("send-amount").value = isFrc20 ? "100" : "1000000";
+    $("send-amount").value = isFrc20 ? "100" : "1";
   }
 }
 
@@ -325,8 +303,8 @@ $("btn-send-tx").addEventListener("click", async () => {
       };
       displayAmt = `${rawInput} ${frc20Meta.symbol}`;
     } else {
-      const amount = parseUnits(rawInput, 0);
-      if (amount <= 0n) throw new Error("Enter a positive base FORT amount.");
+      const amountBase = parseUnits(rawInput, FORT_DECIMALS);
+      if (amountBase <= 0n) throw new Error("Enter a positive FORT amount.");
       body = {
         chain_id: chainId,
         gas_limit: 100_000,
@@ -337,12 +315,12 @@ $("btn-send-tx").addEventListener("click", async () => {
           Public: {
             nonce: currentNonce,
             to,
-            value: Number(amount),
+            value: amountBase,
             data: [],
           },
         },
       };
-      displayAmt = `${amount.toLocaleString()} base FORT`;
+      displayAmt = `${rawInput} FORT`;
     }
     logConsole("Signing transaction locally with NIST ML-DSA-65…");
     const env = wallet.signPublicTx(body);
