@@ -57,6 +57,17 @@ export interface FaucetDripResponse {
   message: string;
 }
 
+export interface BlockEvent {
+  event: "head" | "block";
+  chain_id: number;
+  height: number;
+  state_root: string;
+  accounts_root: string;
+  note_root: string;
+  nullifier_root: string;
+  tx_count: number;
+}
+
 export class FortitudeRpcClient {
   public readonly rpcUrl: string;
   private readonly apiKey?: string;
@@ -157,5 +168,80 @@ export class FortitudeRpcClient {
     shielded_address?: ShieldedPaymentAddress;
   }): Promise<FaucetDripResponse> {
     return this.post("/faucet", req);
+  }
+
+  /** Returns the WebSocket URL on the exact same path as the HTTP RPC endpoint. */
+  get wsUrl(): string {
+    if (this.rpcUrl.startsWith("https://")) {
+      return "wss://" + this.rpcUrl.slice("https://".length);
+    }
+    if (this.rpcUrl.startsWith("http://")) {
+      return "ws://" + this.rpcUrl.slice("http://".length);
+    }
+    return this.rpcUrl;
+  }
+
+  /**
+   * Subscribes to real-time `head` and `block` events over WebSocket on the same path
+   * as the HTTP RPC endpoint, with automatic reconnect. Returns an `unsubscribe()` callback.
+   */
+  subscribeBlocks(
+    onEvent: (ev: BlockEvent) => void,
+    options: {
+      onStateChange?: (state: "connecting" | "open" | "closed") => void;
+      reconnect?: boolean;
+      reconnectDelayMs?: number;
+    } = {}
+  ): () => void {
+    const WsCtor = (globalThis as any).WebSocket;
+    if (typeof WsCtor !== "function") {
+      throw new Error("WebSocket is not available in this runtime");
+    }
+    const autoReconnect = options.reconnect !== false;
+    let delay = Math.max(500, options.reconnectDelayMs ?? 1500);
+    let stopped = false;
+    let ws: any = null;
+    let timer: any = null;
+
+    const connect = () => {
+      if (stopped) return;
+      options.onStateChange?.("connecting");
+      ws = new WsCtor(this.wsUrl);
+      ws.onopen = () => {
+        delay = Math.max(500, options.reconnectDelayMs ?? 1500);
+        options.onStateChange?.("open");
+      };
+      ws.onmessage = (msg: { data: unknown }) => {
+        try {
+          const ev = JSON.parse(String(msg.data)) as BlockEvent;
+          if (ev && typeof ev.height === "number") {
+            onEvent(ev);
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+      ws.onerror = () => {
+        try {
+          ws?.close();
+        } catch {}
+      };
+      ws.onclose = () => {
+        options.onStateChange?.("closed");
+        if (!stopped && autoReconnect) {
+          timer = setTimeout(connect, delay);
+          delay = Math.min(delay * 2, 15000);
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {}
+    };
   }
 }

@@ -5,13 +5,15 @@ import {
   encodeFir1Transfer,
   FortitudeRpcClient,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.1.2-4";
+} from "/libfortitude.browser.js?v=0.1.2-5";
 
 let wallet = null;
 let rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
 let fir1Contract = null;
 let currentNonce = 0;
 let chainId = DEFAULT_CHAIN_ID;
+let unsubBlocks = null;
+let balanceRefreshInFlight = false;
 const activity = [];
 
 const $ = (id) => document.getElementById(id);
@@ -61,14 +63,48 @@ function addActivity(label, detail) {
   }
 }
 
+function connectBlockStream() {
+  if (unsubBlocks) {
+    unsubBlocks();
+    unsubBlocks = null;
+  }
+  try {
+    unsubBlocks = rpc.subscribeBlocks(
+      (ev) => {
+        chainId = ev.chain_id;
+        $("net-dot").className = "dot online";
+        $("net-label").textContent = `Block #${ev.height} · Chain ${ev.chain_id} · WS`;
+        if (wallet) {
+          refreshBalances(false);
+        }
+      },
+      {
+        onStateChange: (state) => {
+          if (state === "closed") {
+            $("net-dot").className = "dot offline";
+          }
+        },
+      }
+    );
+  } catch {
+    // fallback to HTTP polling on manual actions if WebSocket unavailable
+  }
+}
+
 async function checkNetwork() {
   const url = $("rpc-url").value.trim();
+  const changed = rpc.rpcUrl !== url.replace(/\/+$/, "");
   rpc = new FortitudeRpcClient(url);
+  if (changed || !unsubBlocks) {
+    connectBlockStream();
+  }
   try {
     const st = await rpc.getStatus();
     chainId = st.chain_id;
     $("net-dot").className = "dot online";
-    $("net-label").textContent = `Block #${st.height} · Chain ${st.chain_id}`;
+    if (!$("net-label").textContent.includes("WS")) {
+      $("net-label").textContent = `Block #${st.height} · Chain ${st.chain_id}`;
+    }
     try {
       const info = await rpc.getFaucetInfo();
       fir1Contract = info.fir1_contract || null;
@@ -82,27 +118,34 @@ async function checkNetwork() {
   }
 }
 
-async function refreshBalances() {
-  if (!wallet) return;
-  await checkNetwork();
+async function refreshBalances(withNetworkCheck = true) {
+  if (!wallet || balanceRefreshInFlight) return;
+  balanceRefreshInFlight = true;
   try {
-    const acct = await rpc.getAccount(wallet.address);
-    currentNonce = Number(acct.nonce || 0);
-    const bal = BigInt(acct.balance || 0);
-    $("bal-fort").textContent = `${bal.toLocaleString()} base FORT`;
-    $("acct-nonce").textContent = `Nonce ${currentNonce}`;
-  } catch (e) {
-    logConsole(`Balance query error: ${e.message}`);
-  }
-  if (fir1Contract) {
+    if (withNetworkCheck || !fir1Contract) {
+      await checkNetwork();
+    }
     try {
-      const myTag = derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract);
-      if ($("key-fir1-tag")) {
-        $("key-fir1-tag").textContent = bytesToHex(myTag);
-      }
-      const fir1Bal = await rpc.getFir1Balance(fir1Contract, myTag);
-      $("bal-fir1").textContent = `${formatUnits(fir1Bal, 18, 4)} tFIR1`;
-    } catch {}
+      const acct = await rpc.getAccount(wallet.address);
+      currentNonce = Number(acct.nonce || 0);
+      const bal = BigInt(acct.balance || 0);
+      $("bal-fort").textContent = `${bal.toLocaleString()} base FORT`;
+      $("acct-nonce").textContent = `Nonce ${currentNonce}`;
+    } catch (e) {
+      logConsole(`Balance query error: ${e.message}`);
+    }
+    if (fir1Contract) {
+      try {
+        const myTag = derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract);
+        if ($("key-fir1-tag")) {
+          $("key-fir1-tag").textContent = bytesToHex(myTag);
+        }
+        const fir1Bal = await rpc.getFir1Balance(fir1Contract, myTag);
+        $("bal-fir1").textContent = `${formatUnits(fir1Bal, 18, 4)} tFIR1`;
+      } catch {}
+    }
+  } finally {
+    balanceRefreshInFlight = false;
   }
 }
 
@@ -172,7 +215,8 @@ $("btn-copy-addr").addEventListener("click", async () => {
   } catch {}
 });
 
-$("btn-refresh").addEventListener("click", refreshBalances);
+$("btn-refresh").addEventListener("click", () => refreshBalances(true));
+$("rpc-url").addEventListener("change", () => checkNetwork());
 
 $("btn-drip-fort").addEventListener("click", async () => {
   if (!wallet) return;
