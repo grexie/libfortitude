@@ -302,7 +302,7 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
   assert.notEqual(failedFinality.status, "verified", "unsigned cert MUST NOT verify against pinned roster");
 });
 
-test("[R14 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation conformance (FIP-106/107 v2, FIP-108 manifest + FIP-113 range proof, FIP-101 vesting boundaries)", async () => {
+test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation conformance (FIP-106 §3.1-5 RC->AC transcript, 1,072-byte FIP-108 manifest + FIP-113 range proof, FIP-101 vesting boundaries)", async () => {
   const { sha3_256, shake256 } = await import("@noble/hashes/sha3");
   const utf8 = (s: string) => new TextEncoder().encode(s);
   const u64le = (n: bigint) => {
@@ -315,6 +315,11 @@ test("[R14 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
     new DataView(b.buffer).setUint32(0, n, true);
     return b;
   };
+  const u16le = (n: number) => {
+    const b = new Uint8Array(2);
+    new DataView(b.buffer).setUint16(0, n, true);
+    return b;
+  };
   const concat = (...arrs: Uint8Array[]) => {
     const out = new Uint8Array(arrs.reduce((s, a) => s + a.length, 0));
     let o = 0;
@@ -324,17 +329,61 @@ test("[R14 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
     }
     return out;
   };
+  const fill32 = (b: number) => new Uint8Array(32).fill(b);
+  const porepH = (tag: string, x: Uint8Array) =>
+    sha3_256(concat(utf8(`fort:porep:${tag}:v2:`), x));
 
   // [A08] Whole-sector arithmetic parity with Rust & FIP-102
   const SECTOR_BYTES = 32n * 1024n * 1024n * 1024n;
   assert.equal(1_000_000_000_000n / SECTOR_BYTES, 29n);
   assert.equal((1024n ** 4n) / SECTOR_BYTES, 32n);
 
-  // [A11] Independent TypeScript recomputation of Rust r14_a11 canonical FIP-108 manifest_root
-  // MUST match Rust's `9c6400d8ed8a0dd3b4b80edd0780a6305690e532c63dbf635f963f4f882b2102` byte-for-byte!
+  // [A08] Canonical FIP-106 §3.1-§5 RC (sector 42) -> AC (sector 43, replaces=pc_id_rc) transcript parity with Rust r11_a08!
   const chainId = 4080n;
+  const genesisP = fill32(0x22);
+  const profileP = fill32(0x33);
+  const provider = porepH("provider", new Uint8Array(1952).fill(0x11));
+  assert.equal(bytesToHex(provider), "fe0a7e8ed41939015c51d04bd5a18ab04390679f85ac3b02b56de4c9c141246c");
+  const derivePc = (
+    sectorNo: bigint,
+    regEpoch: bigint,
+    kind: number,
+    asgn: Uint8Array,
+    cd: Uint8Array,
+    cc: Uint8Array,
+    cr: Uint8Array,
+    replaces: Uint8Array
+  ) => {
+    const ctx = concat(
+      u64le(chainId),
+      genesisP,
+      profileP,
+      provider,
+      u64le(sectorNo),
+      u64le(regEpoch),
+      fill32(0x44),
+      fill32(0x55),
+      new Uint8Array([kind]),
+      asgn,
+      cd,
+      replaces
+    );
+    assert.equal(ctx.length, 281);
+    const ticket = porepH("ticket", ctx);
+    const pcId = porepH("precommit", concat(ticket, cc, cr));
+    return { ticket, pcId };
+  };
+  const rc = derivePc(42n, 7n, 0x00, fill32(0x00), fill32(0x01), fill32(0x02), fill32(0x03), fill32(0x00));
+  assert.equal(bytesToHex(rc.ticket), "0e33e7848f731d453fa9a8f8d3b23c9eab1b230264581675dd753c721a6b7980");
+  assert.equal(bytesToHex(rc.pcId), "2a1cca8c5582dd6e2f8e5519ede81c6febc08bc813170801d1727f7b71990f6f");
+  const ac = derivePc(43n, 8n, 0x01, fill32(0x66), fill32(0x07), fill32(0x08), fill32(0x09), rc.pcId);
+  assert.equal(bytesToHex(ac.ticket), "dc219580c5e65b905c2253362bde4e54c4a4234417011c913aea3ff07bd167f4");
+  assert.equal(bytesToHex(ac.pcId), "505197b8dbef817088b5b45afa4da0e90bb24f5a6d60b830122194ebcc943808");
+
+  // [A11] Independent TypeScript recomputation of exact 1,072-byte FIP-108 ArchiveSegmentManifest
+  // MUST match Rust r11_a11 `70834b6b4534b27afbae1315bb64cbf8fb886d087bbde9a1fd72f88c91c607f7` byte-for-byte!
   const genesis = sha3_256(concat(utf8("fort:genesis:v1:"), u64le(chainId)));
-  const checkpointHash = sha3_256(utf8("fort:r14:a11:checkpoint-20"));
+  const checkpointHash = sha3_256(utf8("fort:r11:a11:checkpoint-20"));
   const chunkBytes = 4096;
 
   const merkleChunks = (buf: Uint8Array) => {
@@ -355,29 +404,47 @@ test("[R14 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
     return { root: level[0], leaves };
   };
 
-  const manifestParts: Uint8Array[] = [
-    utf8("fort:fip108:manifest:v2:"),
-    u64le(chainId),
-    genesis,
-    u64le(1n), // segment_id
-    u64le(1n), // start_height
-    u64le(20n), // end_height
-    u64le(20n), // checkpoint_height
-    checkpointHash,
-    new Uint8Array([6, 4]),
-    u32le(chunkBytes),
-  ];
+  const shardRoots: Uint8Array[] = [];
+  const providers: Uint8Array[] = [];
+  const offsets: Uint8Array[] = [];
   for (let s = 0; s < 10; s++) {
     const shard = shake256(concat(utf8("fort:fip108:shard:"), u32le(s)), { dkLen: 16384 });
-    const { root } = merkleChunks(shard);
-    const provider = sha3_256(new Uint8Array([0x70, s]));
-    manifestParts.push(root, provider, u64le(BigInt(s * 16384)));
+    shardRoots.push(merkleChunks(shard).root);
+    providers.push(sha3_256(new Uint8Array([0x70, s])));
+    offsets.push(u64le(BigInt(s * 16384)));
   }
-  const tsManifestRoot = bytesToHex(sha3_256(concat(...manifestParts)));
+
+  const manifestBody = concat(
+    u64le(chainId),
+    genesis,
+    u32le(1), // codec_version
+    u32le(1), // compression_id
+    u64le(1n), // start_height
+    u64le(20n), // end_height
+    sha3_256(utf8("fort:r11:a11:first-1")),
+    checkpointHash,
+    sha3_256(utf8("fort:r11:a11:state-20")),
+    sha3_256(utf8("fort:r11:a11:accounts-20")),
+    sha3_256(utf8("fort:r11:a11:note-20")),
+    sha3_256(utf8("fort:r11:a11:nullifier-20")),
+    u64le(6n * 16384n), // uncompressed_len
+    u64le(6n * 16384n), // compressed_len
+    u16le(6), // k
+    u16le(10), // n
+    u32le(chunkBytes),
+    u64le(20n), // certified_checkpoint_height
+    checkpointHash,
+    sha3_256(utf8("fort:r11:a11:segment-root")),
+    ...shardRoots,
+    ...providers,
+    ...offsets
+  );
+  assert.equal(manifestBody.length, 1072, "FIP-108 manifest body MUST be exactly 1,072 bytes");
+  const tsManifestDigest = bytesToHex(sha3_256(concat(utf8("fort:fip108:manifest:v2:"), manifestBody)));
   assert.equal(
-    tsManifestRoot,
-    "9c6400d8ed8a0dd3b4b80edd0780a6305690e532c63dbf635f963f4f882b2102",
-    "Independent TypeScript FIP-108 manifest_root MUST match Rust byte-for-byte!"
+    tsManifestDigest,
+    "70834b6b4534b27afbae1315bb64cbf8fb886d087bbde9a1fd72f88c91c607f7",
+    "Independent TypeScript 1,072-byte FIP-108 manifest_digest MUST match Rust byte-for-byte!"
   );
 
   // [A14] Vesting boundary parity (epochs 2,190 and 87,600, duplicate release prevention)
