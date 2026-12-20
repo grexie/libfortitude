@@ -2,7 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bytesToHex,
+  computeUnifiedStateRoot,
   decodeFortAddress,
+  encodeFortAddress,
+  hexToBytes,
+  mlDsa65FromSeed,
+  signMlDsa65,
+  smtKeyHash,
+  smtLeafHash,
+  smtValueHash,
+  verifyCertifiedArchiveRange,
+  type FinalityCertificateJson,
   decodeI256Le,
   decodeShieldedAddress,
   decodeU256Le,
@@ -380,6 +390,12 @@ test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
   assert.equal(bytesToHex(ac.ticket), "dc219580c5e65b905c2253362bde4e54c4a4234417011c913aea3ff07bd167f4");
   assert.equal(bytesToHex(ac.pcId), "505197b8dbef817088b5b45afa4da0e90bb24f5a6d60b830122194ebcc943808");
 
+  // [A08] Fresh sector 44 replacement derivation (replaces=pc_id_42 after sector 43 expires) MUST match Rust r10_a08 byte-for-byte!
+  const ac44 = derivePc(44n, 9n, 0x01, fill32(0x66), fill32(0x07), fill32(0x08), fill32(0x09), rc.pcId);
+  assert.equal(bytesToHex(ac44.ticket), "3113f41349a5e541f6f1190cca633b61de574db1f45e075e655050a18526bd5f");
+  assert.equal(bytesToHex(ac44.pcId), "f9deed2a774020fe8561eeb14ce9320854256d6e8707bb2b7fbf9eff99a250ca");
+  assert.notEqual(bytesToHex(ac44.pcId), bytesToHex(ac.pcId));
+
   // [A11] Independent TypeScript recomputation of exact 1,072-byte FIP-108 ArchiveSegmentManifest
   // MUST match Rust r11_a11 `70834b6b4534b27afbae1315bb64cbf8fb886d087bbde9a1fd72f88c91c607f7` byte-for-byte!
   const genesis = sha3_256(concat(utf8("fort:genesis:v1:"), u64le(chainId)));
@@ -446,6 +462,128 @@ test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
     "70834b6b4534b27afbae1315bb64cbf8fb886d087bbde9a1fd72f88c91c607f7",
     "Independent TypeScript 1,072-byte FIP-108 manifest_digest MUST match Rust byte-for-byte!"
   );
+
+  // [A11] Fresh-client checkpoint -> unified state_root -> accounts_root SMT -> 1,072B manifest -> placement -> FIP-113 chunk proof -> range bytes!
+  const regKey = utf8("fort:fip108:seg:1-20");
+  const manifestDigestBytes = hexToBytes(tsManifestDigest);
+  const accountsRoot = smtLeafHash(smtKeyHash(regKey), smtValueHash(manifestDigestBytes));
+  const noteRoot = sha3_256(utf8("fort:r10:a11:note"));
+  const nullifierRoot = sha3_256(utf8("fort:r10:a11:null"));
+  const stateRoot = computeUnifiedStateRoot(accountsRoot, noteRoot, nullifierRoot);
+  const snapManifest = sha3_256(utf8("fort:r10:a11:snap"));
+
+  const mkSigner = (seedByte: number) => {
+    const kp = mlDsa65FromSeed(fill32(seedByte));
+    const validator = kp.address;
+    const addrBytes = kp.addressBytes;
+    const tsMs = 1_797_800_000_000n;
+    const digest = sha3_256(
+      concat(
+        utf8("fort:ckpt:v2:"),
+        u64le(chainId),
+        genesis,
+        u32le(6),
+        u64le(20n),
+        u64le(tsMs),
+        checkpointHash,
+        stateRoot,
+        accountsRoot,
+        noteRoot,
+        nullifierRoot,
+        snapManifest,
+        addrBytes
+      )
+    );
+    const sig = signMlDsa65(kp.secretKey, digest);
+    return {
+      validator,
+      att: {
+        chain_id: Number(chainId),
+        genesis_hash: Array.from(genesis),
+        protocol_version: 6,
+        height: 20,
+        timestamp_ms: Number(tsMs),
+        block_hash: Array.from(checkpointHash),
+        roots: {
+          state_root: Array.from(stateRoot),
+          accounts_root: Array.from(accountsRoot),
+          note_root: Array.from(noteRoot),
+          nullifier_root: Array.from(nullifierRoot),
+        },
+        manifest_hash: Array.from(snapManifest),
+        validator,
+        sig_alg: "MlDsa65" as const,
+        pubkey: Array.from(kp.publicKey),
+        signature: Array.from(sig),
+      },
+    };
+  };
+  const s0 = mkSigner(0x31);
+  const s1 = mkSigner(0x32);
+  const s2 = mkSigner(0x33);
+  const cert: FinalityCertificateJson = {
+    chain_id: Number(chainId),
+    genesis_hash: Array.from(genesis),
+    height: 20,
+    block_hash: Array.from(checkpointHash),
+    roots: {
+      state_root: Array.from(stateRoot),
+      accounts_root: Array.from(accountsRoot),
+      note_root: Array.from(noteRoot),
+      nullifier_root: Array.from(nullifierRoot),
+    },
+    manifest_hash: Array.from(snapManifest),
+    attestations: [s0.att, s1.att, s2.att],
+  };
+  assert.equal(encodeFortAddress(decodeFortAddress(s0.validator)), s0.validator);
+
+  const shard7 = shake256(concat(utf8("fort:fip108:shard:"), u32le(7)), { dkLen: 16384 });
+  const shard7Tree = merkleChunks(shard7);
+  const buildChunkProof = (leaves: Uint8Array[], idx: number) => {
+    let level = leaves.slice();
+    const steps: { isRightSibling: boolean; siblingHash: Uint8Array }[] = [];
+    let cur = idx;
+    while (level.length > 1) {
+      const isRight = (cur & 1) === 0;
+      const sib = isRight ? (cur + 1 < level.length ? level[cur + 1] : level[cur]) : level[cur - 1];
+      steps.push({ isRightSibling: isRight, siblingHash: sib });
+      const next: Uint8Array[] = [];
+      for (let i = 0; i < level.length; i += 2) {
+        const l = level[i];
+        const r = i + 1 < level.length ? level[i + 1] : l;
+        next.push(sha3_256(concat(utf8("fort:fip113:nd1:"), l, r)));
+      }
+      level = next;
+      cur = Math.floor(cur / 2);
+    }
+    return steps;
+  };
+  const validArchResp = {
+    manifestBody,
+    manifestStateKey: regKey,
+    manifestStateProof: [],
+    provider: providers[7],
+    shardIndex: 7,
+    sectorOffset: BigInt(7 * 16384),
+    rangeOffset: 5000,
+    rangeLength: 4000,
+    requestedBytes: shard7.slice(5000, 9000),
+    chunks: [
+      { chunkIndex: 1, chunkBytes: shard7.slice(4096, 8192), steps: buildChunkProof(shard7Tree.leaves, 1) },
+      { chunkIndex: 2, chunkBytes: shard7.slice(8192, 12288), steps: buildChunkProof(shard7Tree.leaves, 2) },
+    ],
+  };
+  const roster = [s0.validator, s1.validator, s2.validator];
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, validArchResp).ok, true);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, provider: providers[6] }).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, shardIndex: 8 }).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, sectorOffset: 1n }).ok, false);
+  const badRange = shard7.slice(5000, 9000);
+  badRange[0] ^= 1;
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, requestedBytes: badRange }).ok, false);
+  const badMan = manifestBody.slice();
+  badMan[40] ^= 0xff;
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, manifestBody: badMan }).ok, false);
 
   // [A14] Vesting boundary parity (epochs 2,190 and 87,600, duplicate release prevention)
   const QUARTER = 2190n;
