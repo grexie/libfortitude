@@ -2,14 +2,15 @@ import {
   bytesToHex,
   DEFAULT_CHAIN_ID,
   derivePublicCallerTag,
-  encodeFir1Transfer,
+  encodeFrc20Transfer,
   FortitudeRpcClient,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.1.2-5";
+} from "/libfortitude.browser.js?v=0.1.2-6";
 
 let wallet = null;
 let rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
-let fir1Contract = null;
+let frc20Contract = null;
+let frc20Meta = { name: "Fortitude Test Token", symbol: "tFRC20", decimals: 18, iconUrl: "" };
 let currentNonce = 0;
 let chainId = DEFAULT_CHAIN_ID;
 let unsubBlocks = null;
@@ -107,9 +108,25 @@ async function checkNetwork() {
     }
     try {
       const info = await rpc.getFaucetInfo();
-      fir1Contract = info.fir1_contract || null;
+      frc20Contract = info.frc20_contract || info.fir1_contract || null;
       if ($("key-fir1-addr")) {
-        $("key-fir1-addr").textContent = fir1Contract || "Not deployed on this RPC";
+        $("key-fir1-addr").textContent = frc20Contract || "Not deployed on this RPC";
+      }
+      if (frc20Contract) {
+        try {
+          const meta = await rpc.getFrc20Metadata(frc20Contract);
+          if (meta.symbol) {
+            frc20Meta = meta;
+            const opt = $("opt-frc20");
+            if (opt) opt.textContent = `${meta.name} (${meta.symbol} · FRC-20)`;
+            const iconEl = $("frc20-icon");
+            if (iconEl && meta.iconUrl) {
+              iconEl.src = meta.iconUrl;
+              iconEl.alt = meta.symbol;
+              iconEl.style.display = "inline-block";
+            }
+          }
+        } catch {}
       }
     } catch {}
   } catch {
@@ -122,7 +139,7 @@ async function refreshBalances(withNetworkCheck = true) {
   if (!wallet || balanceRefreshInFlight) return;
   balanceRefreshInFlight = true;
   try {
-    if (withNetworkCheck || !fir1Contract) {
+    if (withNetworkCheck || !frc20Contract) {
       await checkNetwork();
     }
     try {
@@ -134,14 +151,14 @@ async function refreshBalances(withNetworkCheck = true) {
     } catch (e) {
       logConsole(`Balance query error: ${e.message}`);
     }
-    if (fir1Contract) {
+    if (frc20Contract) {
       try {
-        const myTag = derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract);
+        const myTag = derivePublicCallerTag(wallet.identity.addressBytes, frc20Contract);
         if ($("key-fir1-tag")) {
           $("key-fir1-tag").textContent = bytesToHex(myTag);
         }
-        const fir1Bal = await rpc.getFir1Balance(fir1Contract, myTag);
-        $("bal-fir1").textContent = `${formatUnits(fir1Bal, 18, 4)} tFIR1`;
+        const tokBal = await rpc.getFrc20Balance(frc20Contract, myTag);
+        $("bal-fir1").textContent = `${formatUnits(tokBal, frc20Meta.decimals, 4)} ${frc20Meta.symbol}`;
       } catch {}
     }
   } finally {
@@ -161,32 +178,32 @@ function enterWallet(w, modeLabel) {
 }
 
 $("btn-create-passkey").addEventListener("click", async () => {
-  $("auth-status").textContent = "Prompting hardware Passkey (WebAuthn PRF)…";
+  const userName = ($("passkey-username")?.value || "").trim() || "fortitude-testnet-user";
+  $("auth-status").textContent = `Prompting hardware Passkey for "${userName}" (WebAuthn PRF)…`;
   try {
     const res = await WebAuthnPrfWallet.createWithPasskey({
       rpName: "Fortitude Wallet Demo",
-      userName: "fortitude-testnet-user",
+      userName,
     });
-    localStorage.setItem("fort_cred_id", res.credentialIdBase64Url);
     if (res.wallet) {
-      enterWallet(res.wallet, "WebAuthn PRF Hardware Passkey");
+      enterWallet(res.wallet, `WebAuthn PRF Passkey (${userName})`);
       return;
     }
-    $("auth-status").textContent = "Passkey created! Tap again to unlock via PRF…";
+    $("auth-status").textContent = `Passkey "${userName}" created! Tap again to unlock via PRF…`;
     const w = await WebAuthnPrfWallet.unlockWithPasskey({
       credentialIdBase64Url: res.credentialIdBase64Url,
     });
-    enterWallet(w, "WebAuthn PRF Hardware Passkey");
+    enterWallet(w, `WebAuthn PRF Passkey (${userName})`);
   } catch (err) {
     $("auth-status").textContent = `WebAuthn PRF: ${err.message}`;
   }
 });
 
 $("btn-unlock-passkey").addEventListener("click", async () => {
-  $("auth-status").textContent = "Authenticating Passkey (WebAuthn PRF)…";
+  $("auth-status").textContent = "Choose any saved Fortitude Passkey (WebAuthn PRF)…";
   try {
-    const credId = localStorage.getItem("fort_cred_id") || undefined;
-    const w = await WebAuthnPrfWallet.unlockWithPasskey({ credentialIdBase64Url: credId });
+    // Pass undefined credentialId so Safari/OS passkey picker lets the user select ANY saved account!
+    const w = await WebAuthnPrfWallet.unlockWithPasskey({});
     enterWallet(w, "WebAuthn PRF Hardware Passkey");
   } catch (err) {
     $("auth-status").textContent = `Unlock failed: ${err.message}`;
@@ -240,35 +257,34 @@ $("btn-drip-fir1").addEventListener("click", async () => {
   if (!wallet) return;
   const btn = $("btn-drip-fir1");
   btn.disabled = true;
-  logConsole("Requesting FIR1 (tFIR1) from testnet faucet…");
+  logConsole(`Requesting ${frc20Meta.symbol} from testnet faucet…`);
   try {
-    if (!fir1Contract) await checkNetwork();
-    const ownerTagHex = fir1Contract
-      ? bytesToHex(derivePublicCallerTag(wallet.identity.addressBytes, fir1Contract))
+    if (!frc20Contract) await checkNetwork();
+    const ownerTagHex = frc20Contract
+      ? bytesToHex(derivePublicCallerTag(wallet.identity.addressBytes, frc20Contract))
       : undefined;
     const r = await rpc.requestFaucet({
-      asset: "FIR1",
+      asset: "FRC20",
       address: wallet.address,
       owner_tag_hex: ownerTagHex,
     });
     logConsole(r);
-    addActivity("Faucet FIR1", r.tx_hash || r.message);
-    setTimeout(refreshBalances, 900);
-    setTimeout(refreshBalances, 2200);
+    addActivity(`Faucet ${frc20Meta.symbol}`, r.tx_hash || r.message);
+    setTimeout(() => refreshBalances(false), 1200);
   } catch (e) {
-    logConsole(`FIR1 faucet error: ${e.message}`);
+    logConsole(`FRC-20 faucet error: ${e.message}`);
   } finally {
     btn.disabled = false;
   }
 });
 
 function syncAmountLabel(resetValue = false) {
-  const isFir1 = $("send-asset").value === "FIR1";
-  $("send-amount-label").textContent = isFir1
-    ? "Amount (tFIR1 tokens, 18 decimals)"
+  const isFrc20 = $("send-asset").value === "FRC20";
+  $("send-amount-label").textContent = isFrc20
+    ? `Amount (${frc20Meta.symbol} tokens, ${frc20Meta.decimals} decimals)`
     : "Amount (base FORT units)";
   if (resetValue) {
-    $("send-amount").value = isFir1 ? "100" : "1000000";
+    $("send-amount").value = isFrc20 ? "100" : "1000000";
   }
 }
 
@@ -281,18 +297,17 @@ $("btn-send-tx").addEventListener("click", async () => {
   const to = $("send-to").value.trim();
   const rawInput = $("send-amount").value.trim();
   try {
-    if (!to) throw new Error("Enter a valid recipient address or 64-char hex FIR1 tag.");
+    if (!to) throw new Error("Enter a valid recipient address or 64-char hex FRC-20 tag.");
     let body;
     let displayAmt = rawInput;
-    if (asset === "FIR1") {
-      if (!fir1Contract) throw new Error("FIR1 contract address unknown on this RPC");
-      const amountBase = parseUnits(rawInput, 18);
-      if (amountBase <= 0n) throw new Error("Enter a positive tFIR1 amount.");
-      // Resolve fort1... recipient to its contract-scoped FIR1 holder tag (or accept raw 64-char hex tag directly)
+    if (asset === "FRC20") {
+      if (!frc20Contract) throw new Error("FRC-20 contract address unknown on this RPC");
+      const amountBase = parseUnits(rawInput, frc20Meta.decimals);
+      if (amountBase <= 0n) throw new Error(`Enter a positive ${frc20Meta.symbol} amount.`);
       const recipientTag = to.toLowerCase().startsWith("fort1")
-        ? derivePublicCallerTag(to, fir1Contract)
+        ? derivePublicCallerTag(to, frc20Contract)
         : to;
-      const calldata = encodeFir1Transfer(recipientTag, amountBase);
+      const calldata = encodeFrc20Transfer(recipientTag, amountBase);
       body = {
         chain_id: chainId,
         gas_limit: 1_500_000,
@@ -302,13 +317,13 @@ $("btn-send-tx").addEventListener("click", async () => {
         kind: {
           Public: {
             nonce: currentNonce,
-            to: fir1Contract,
+            to: frc20Contract,
             value: 0,
             data: Array.from(calldata),
           },
         },
       };
-      displayAmt = `${rawInput} tFIR1`;
+      displayAmt = `${rawInput} ${frc20Meta.symbol}`;
     } else {
       const amount = parseUnits(rawInput, 0);
       if (amount <= 0n) throw new Error("Enter a positive base FORT amount.");
@@ -334,8 +349,7 @@ $("btn-send-tx").addEventListener("click", async () => {
     const resp = await rpc.submitTx(env);
     logConsole(resp);
     addActivity(`Sent ${displayAmt}`, `tx: ${resp.tx_hash}`);
-    setTimeout(refreshBalances, 900);
-    setTimeout(refreshBalances, 2200);
+    setTimeout(() => refreshBalances(false), 1200);
   } catch (e) {
     logConsole(`Send failed: ${e.message}`);
   }

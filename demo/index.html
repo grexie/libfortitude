@@ -36,6 +36,11 @@
         <input id="rpc-url" type="url" value="https://rpc-testnet-v0.1.2.fortitude.grexie.com" />
       </div>
 
+      <div class="rpc-bar">
+        <label for="passkey-username">Passkey Username (editable — create multiple wallets)</label>
+        <input id="passkey-username" type="text" value="fortitude-testnet-user" placeholder="e.g. alice-testnet" spellcheck="false" autocapitalize="off" autocomplete="off" />
+      </div>
+
       <div class="btn-stack">
         <button class="btn btn-primary" id="btn-create-passkey" type="button">Create Passkey Wallet (WebAuthn PRF)</button>
         <button class="btn btn-secondary" id="btn-unlock-passkey" type="button">Unlock Existing Passkey</button>
@@ -59,12 +64,13 @@
 
       <div class="balance-hero">
         <div class="bal-primary" id="bal-fort">0 FORT</div>
-        <div class="bal-sub">
-          <span id="bal-fir1">0 tFIR1</span> · <span id="acct-nonce">Nonce 0</span>
+        <div class="bal-sub" style="display:flex;align-items:center;justify-content:center;gap:6px;">
+          <img id="frc20-icon" src="https://fortitude.grexie.com/tokens/tfrc20.svg" alt="" width="16" height="16" style="border-radius:50%;display:none;" />
+          <span id="bal-fir1">0 tFRC20</span> · <span id="acct-nonce">Nonce 0</span>
         </div>
         <div class="action-row">
           <button class="action-btn" id="btn-drip-fort" type="button">⚡ Faucet FORT</button>
-          <button class="action-btn" id="btn-drip-fir1" type="button">🪙 Faucet FIR1</button>
+          <button class="action-btn" id="btn-drip-fir1" type="button">🪙 Faucet FRC-20</button>
           <button class="action-btn" id="btn-refresh" type="button">↻ Refresh</button>
         </div>
       </div>
@@ -81,7 +87,7 @@
           <label for="send-asset">Asset</label>
           <select id="send-asset">
             <option value="FORT">Native FORT (ML-DSA-65 signed tx)</option>
-            <option value="FIR1">FIR1 Test Token (tFIR1 anonymous tag transfer)</option>
+            <option value="FRC20" id="opt-frc20">FRC-20 Test Token (tFRC20 · FIP-4 selector)</option>
           </select>
         </div>
         <div class="field">
@@ -107,11 +113,11 @@
           <div class="kv-val" id="key-shielded-id"></div>
         </div>
         <div class="kv-box">
-          <div class="kv-label">FIR1 Contract Address (Testnet)</div>
+          <div class="kv-label">FRC-20 Contract Address (Testnet)</div>
           <div class="kv-val" id="key-fir1-addr">Loading from /faucet/info…</div>
         </div>
         <div class="kv-box">
-          <div class="kv-label">Your FIR1 Caller Tag (Contract-Scoped)</div>
+          <div class="kv-label">Your FRC-20 Caller Tag (Contract-Scoped)</div>
           <div class="kv-val" id="key-fir1-tag">—</div>
         </div>
         <div class="kv-box">
@@ -130,11 +136,11 @@
 
     <footer class="demo-foot">
       Powered by <a href="https://github.com/grexie/libfortitude" target="_blank" rel="noopener">libfortitude</a> (MIT) ·
-      <a href="https://fortitude.grexie.com/FIR1.md" target="_blank" rel="noopener">FIR1 Spec</a> ·
+      <a href="https://fortitude.grexie.com/specs/FRC-20.md" target="_blank" rel="noopener">FRC-20 Spec</a> ·
       <a href="https://fortitude.grexie.com" target="_blank" rel="noopener">fortitude.grexie.com</a>
     </footer>
   </main>
 
-  <script type="module" src="/demo.js?v=0.1.2-5"></script>
+  <script type="module" src="/demo.js?v=0.1.2-6"></script>
 </body>
 </html>

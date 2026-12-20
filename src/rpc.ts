@@ -1,5 +1,10 @@
 import { hexToBytes, TxEnvelope } from "./crypto.js";
-import { decodeU128Le, fir1BalanceStorageKeyHex } from "./fir1.js";
+import {
+  decodeU128Le,
+  frc20BalanceStorageKeyHex,
+  Frc20Metadata,
+  frc20MetaStorageKeyHex,
+} from "./frc20.js";
 import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
@@ -43,6 +48,7 @@ export interface FaucetInfo {
   chain_id?: number;
   faucet_address?: string;
   fort_drip_amount?: string;
+  frc20_contract?: string | null;
   fir1_contract?: string | null;
   cooldown_seconds?: number;
 }
@@ -138,12 +144,36 @@ export class FortitudeRpcClient {
     return res.value_hex ? hexToBytes(res.value_hex) : null;
   }
 
-  /** Reads a holder's FIR1 token balance directly from contract KV storage (`b:<owner_tag>`). */
-  async getFir1Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
-    const keyHex = fir1BalanceStorageKeyHex(ownerTag);
+  /** Reads a holder's FRC-20 token balance directly from contract KV storage (`b:<owner_tag>`). */
+  async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+    const keyHex = frc20BalanceStorageKeyHex(ownerTag);
     const val = await this.getStorage(contractAddress, keyHex);
     if (!val || val.length !== 16) return 0n;
     return decodeU128Le(val);
+  }
+
+  /** Reads canonical FRC-20 metadata (`name`, `symbol`, `decimals`, SVG `iconUrl`, `totalSupply`) directly from storage. */
+  async getFrc20Metadata(contractAddress: string): Promise<Frc20Metadata> {
+    const td = new TextDecoder();
+    const [nameB, symB, decB, iconB, supB] = await Promise.all([
+      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name")),
+      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:sym")),
+      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:dec")),
+      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:icon")),
+      this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:supply")),
+    ]);
+    return {
+      name: nameB ? td.decode(nameB) : "",
+      symbol: symB ? td.decode(symB) : "",
+      decimals: decB && decB.length > 0 ? decB[0] : 18,
+      iconUrl: iconB ? td.decode(iconB) : "",
+      totalSupply: supB && supB.length === 16 ? decodeU128Le(supB) : 0n,
+    };
+  }
+
+  /** @deprecated Use `getFrc20Balance`. */
+  getFir1Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+    return this.getFrc20Balance(contractAddress, ownerTag);
   }
 
   listNotes(opts: { from?: number; limit?: number; compact?: boolean } = {}): Promise<any[]> {
@@ -162,7 +192,7 @@ export class FortitudeRpcClient {
   }
 
   requestFaucet(req: {
-    asset?: "FORT" | "FORT_SHIELDED" | "FIR1";
+    asset?: "FORT" | "FORT_SHIELDED" | "FRC20" | "FIR1";
     address?: string;
     owner_tag_hex?: string;
     shielded_address?: ShieldedPaymentAddress;
