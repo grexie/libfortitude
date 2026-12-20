@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>Fortitude Wallet Demo — WebAuthn PRF Self-Custodial Testnet Wallet</title>
-  <meta name="description" content="MetaMask-style self-custodial WebAuthn PRF post-quantum testnet wallet powered by libfortitude (ML-DSA-65, ML-KEM-768, FIR1)." />
+  <title>Fortitude Wallet — Post-Quantum ZK-STARK Self-Custodial Wallet</title>
+  <meta name="description" content="Private-by-default self-custodial WebAuthn PRF post-quantum wallet powered by libfortitude (Winterfell FRI ZK-STARKs, ML-KEM-768, ML-DSA-65, FRC-20)." />
   <link rel="icon" type="image/png" href="/favicon.png" />
   <link rel="stylesheet" href="/demo.css" />
 </head>
@@ -15,7 +15,7 @@
       <a class="brand" href="https://fortitude.grexie.com">
         <img src="/logo.png" alt="Fortitude" width="30" height="30" />
         <span>Fortitude Wallet</span>
-        <span class="pill">v0.2.0 Testnet</span>
+        <span class="pill">v0.3.0 Testnet</span>
       </a>
       <div class="net-chip" id="net-chip">
         <span class="dot" id="net-dot"></span>
@@ -27,8 +27,8 @@
     <section class="wallet-card" id="view-locked">
       <div class="card-hero">
         <img src="/logo.png" alt="Fortitude emblem" class="hero-logo" width="64" height="64" />
-        <h1>Self-Custodial Passkey Wallet</h1>
-        <p>Derives NIST <strong>ML-DSA-65</strong> &amp; <strong>ML-KEM-768</strong> keys directly inside your device using the W3C <strong>WebAuthn PRF</strong> extension via <code>libfortitude</code>. Zero seed phrases stored on disk.</p>
+        <h1>Private Post-Quantum Passkey Wallet</h1>
+        <p>Derives NIST <strong>ML-KEM-768</strong> &amp; <strong>ML-DSA-65</strong> keys via <strong>WebAuthn PRF</strong> and generates real <strong>Winterfell FRI ZK-STARK</strong> proofs locally in your browser (<code>fort_zk.wasm</code>). Zero trusted setup. Private by default.</p>
       </div>
 
       <div class="rpc-bar">
@@ -46,32 +46,35 @@
         <button class="btn btn-secondary" id="btn-unlock-passkey" type="button">Unlock Existing Passkey</button>
         <button class="btn btn-ghost" id="btn-ephemeral-wallet" type="button">Try Ephemeral Browser Demo Wallet (No Passkey)</button>
       </div>
-      <div class="status-msg" id="auth-status"></div>
+      <div class="status-msg" id="auth-status">Loading Winterfell PQ ZK-STARK prover (fort_zk.wasm)…</div>
     </section>
 
-    <!-- Unlocked MetaMask-Style Wallet View -->
+    <!-- Unlocked MetaMask-Style Shielded Wallet View -->
     <section class="wallet-card hidden" id="view-unlocked">
       <div class="acct-header">
         <div>
-          <div class="acct-mode" id="acct-mode">WebAuthn PRF Hardware-Derived</div>
-          <button class="addr-pill" id="btn-copy-addr" title="Copy fort1... address">
-            <span id="acct-addr">fort1…</span>
-            <span class="copy-tag">Copy</span>
+          <div class="acct-mode" id="acct-mode">WebAuthn PRF · Shielded Mode</div>
+          <button class="addr-pill" id="btn-copy-addr" title="Copy private forts1:... Shielded Payment Address">
+            <span id="acct-addr">🛡️ forts1:…</span>
+            <span class="copy-tag">Copy Private Addr</span>
           </button>
         </div>
-        <button class="btn-icon" id="btn-lock" title="Lock wallet">Lock</button>
+        <button class="btn-icon" id="btn-lock" title="Lock &amp; wipe secret buffers">Lock</button>
       </div>
 
       <div class="balance-hero">
         <div class="bal-primary" id="bal-fort">0 FORT</div>
-        <div class="bal-sub" style="display:flex;align-items:center;justify-content:center;gap:6px;">
+        <div class="bal-sub" id="bal-shielded-meta" style="color:#86efac;margin-bottom:4px;">
+          🛡️ Shielded Balance · 0 unspent notes
+        </div>
+        <div class="bal-sub" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
           <img id="frc20-icon" src="https://fortitude.grexie.com/tokens/tfrc20.svg" alt="" width="16" height="16" style="border-radius:50%;display:none;" />
-          <span id="bal-fir1">0 tFRC20</span> · <span id="acct-nonce">Nonce 0</span>
+          <span id="bal-fir1">0 tFRC20 (Private)</span> · <span id="bal-public-fort">Public: 0 FORT</span> · <span id="acct-nonce">Nonce 0</span>
         </div>
         <div class="action-row">
-          <button class="action-btn" id="btn-drip-fort" type="button">⚡ Faucet FORT</button>
-          <button class="action-btn" id="btn-drip-fir1" type="button">🪙 Faucet FRC-20</button>
-          <button class="action-btn" id="btn-refresh" type="button">↻ Refresh</button>
+          <button class="action-btn" id="btn-drip-fort" type="button">🛡️ Faucet FORT</button>
+          <button class="action-btn" id="btn-drip-fir1" type="button">🪙 Faucet tFRC20</button>
+          <button class="action-btn" id="btn-refresh" type="button">↻ Scan Notes</button>
         </div>
       </div>
 
@@ -83,63 +86,77 @@
 
       <!-- Send Panel -->
       <div class="panel active" id="panel-send">
-        <div class="kv-box" style="margin-bottom:12px;border-color:rgba(168,85,247,0.35);">
-          <div class="kv-label">PUBLIC TRANSACTION NOTICE (v0.2.0 TESTNET)</div>
-          <div class="kv-val" style="font-size:12px;line-height:1.45;">
-            Browser sends sign <strong>public ML-DSA-65</strong> transactions: sender address, recipient, amount, and calldata are visible on-chain (shielded mock proofs are disabled on shared v0.2.0 networks).
+        <div class="kv-box" id="privacy-banner" style="margin-bottom:12px;border-color:rgba(48,209,88,0.45);background:rgba(48,209,88,0.06);">
+          <div class="kv-label" id="privacy-banner-title" style="color:#86efac;font-weight:700;">POST-QUANTUM SHIELDED MODE (v0.3.0 ZK-STARK)</div>
+          <div class="kv-val" id="privacy-banner-body" style="font-size:12px;line-height:1.45;">
+            Generates a real <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are hidden on-chain — zero <code>fort1...</code> address or ML-DSA-65 public key exposed.
           </div>
         </div>
         <div class="field">
-          <label for="send-asset">Asset</label>
+          <label for="send-asset">Asset &amp; Privacy Mode</label>
           <select id="send-asset">
-            <option value="FORT">Native FORT (Public ML-DSA-65 · 18 decimals)</option>
-            <option value="FRC20" id="opt-frc20">FRC-20 Test Token (tFRC20 · Public ML-DSA-65 · 18 decimals)</option>
+            <option value="SHIELDED_FORT">🛡️ Private FORT (ZK-STARK Shielded · 18 decimals)</option>
+            <option value="SHIELDED_FRC20" id="opt-frc20">🛡️ Private tFRC20 (ZK-STARK Anonymous Call · 18 decimals)</option>
+            <option value="PUBLIC_FORT">🌐 Public FORT (Transparent ML-DSA-65 · 18 decimals)</option>
           </select>
         </div>
         <div class="field">
-          <label for="send-to">Recipient (<code>fort1...</code> or 64-char hex FRC-20 tag)</label>
-          <input id="send-to" type="text" placeholder="fort1..." spellcheck="false" autocapitalize="off" autocomplete="off" />
+          <label for="send-to" id="send-to-label">Recipient Shielded Payment Address (<code>forts1:...</code>)</label>
+          <input id="send-to" type="text" placeholder="forts1:..." spellcheck="false" autocapitalize="off" autocomplete="off" />
         </div>
         <div class="field">
           <label for="send-amount" id="send-amount-label">Amount (FORT, 18 decimals — use '.' not ',')</label>
           <input id="send-amount" type="text" inputmode="decimal" value="1" />
         </div>
         <div class="kv-box" id="tx-preview" style="margin-bottom:12px;font-size:12px;">
-          <div class="kv-label">PRE-SIGN SUMMARY (PUBLIC TX)</div>
-          <div class="kv-val" id="tx-preview-text">Enter recipient &amp; amount to preview normalized transfer details before signing.</div>
+          <div class="kv-label" id="tx-preview-label">PRE-PROVE SUMMARY (PRIVATE ZK-STARK TX)</div>
+          <div class="kv-val" id="tx-preview-text">Enter recipient &amp; amount to preview normalized transfer details before proving.</div>
         </div>
-        <button class="btn btn-primary full" id="btn-send-tx" type="button">Sign Public Tx with ML-DSA-65 &amp; Broadcast</button>
-        <pre class="console" id="tx-console">Ready to sign public ML-DSA-65 transactions locally in-browser.</pre>
+        <button class="btn btn-primary full" id="btn-send-tx" type="button">Generate ZK-STARK Proof &amp; Broadcast</button>
+        <pre class="console" id="tx-console">Winterfell PQ FRI ZK-STARK prover ready in-browser (fort_zk.wasm).</pre>
       </div>
 
       <!-- Shielded & Keys Panel -->
       <div class="panel" id="panel-shielded">
-        <div class="kv-box">
-          <div class="kv-label">Public Address (<code>fort1...</code> Bech32m)</div>
-          <div class="kv-val" id="key-fort-addr"></div>
+        <div class="kv-box" style="border-color:rgba(48,209,88,0.35);">
+          <div class="kv-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Shielded Payment Address (<code>forts1:...</code> — Share to Receive Private FORT)</span>
+            <button class="btn-icon" id="btn-copy-shielded-addr" type="button" style="padding:3px 9px;font-size:11px;">Copy</button>
+          </div>
+          <div class="kv-val" id="key-shielded-addr" style="max-height:76px;overflow-y:auto;">Loading…</div>
+        </div>
+        <div class="kv-box" style="border-color:rgba(147,64,255,0.35);">
+          <div class="kv-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Private tFRC20 Anonymous Tag (64-char hex — Share to Receive Private Tokens)</span>
+            <button class="btn-icon" id="btn-copy-fir1-tag" type="button" style="padding:3px 9px;font-size:11px;">Copy</button>
+          </div>
+          <div class="kv-val" id="key-fir1-tag">—</div>
         </div>
         <div class="kv-box">
-          <div class="kv-label">Shielded Display ID (ML-KEM-768 Viewing Key)</div>
-          <div class="kv-val" id="key-shielded-id"></div>
+          <div class="kv-label">Unspent Shielded Notes (ML-KEM-768 Decrypted Locally)</div>
+          <div class="kv-val" id="key-notes-summary">0 unspent notes</div>
+        </div>
+        <div class="kv-box">
+          <div class="kv-label" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Optional Public Address (<code>fort1...</code> Transparent ML-DSA-65)</span>
+            <button class="btn-icon" id="btn-copy-public-addr" type="button" style="padding:3px 9px;font-size:11px;">Copy</button>
+          </div>
+          <div class="kv-val" id="key-fort-addr"></div>
         </div>
         <div class="kv-box">
           <div class="kv-label">FRC-20 Contract Address (Testnet)</div>
           <div class="kv-val" id="key-fir1-addr">Loading from /faucet/info…</div>
         </div>
         <div class="kv-box">
-          <div class="kv-label">Your FRC-20 Caller Tag (Contract-Scoped)</div>
-          <div class="kv-val" id="key-fir1-tag">—</div>
-        </div>
-        <div class="kv-box">
-          <div class="kv-label">ML-DSA-65 Public Key Size</div>
-          <div class="kv-val">1,952 bytes (NIST FIPS 204 · ctx <code>fort:sig:v1</code>)</div>
+          <div class="kv-label">Active Post-Quantum Proof System</div>
+          <div class="kv-val">Winterfell 0.13 FRI ZK-STARK · Goldilocks f64 + Rescue-Prime Rp64_256 · ≥100-bit PQ · Zero Trusted Setup · ML-KEM-768 Notes</div>
         </div>
       </div>
 
       <!-- Activity Panel -->
       <div class="panel" id="panel-activity">
         <div id="activity-list" class="activity-list">
-          <div class="empty-state">No transactions broadcast in this session yet. Try the Faucet buttons above!</div>
+          <div class="empty-state">No transactions broadcast in this session yet. Tap 🛡️ Faucet FORT above to receive your first private shielded note!</div>
         </div>
       </div>
     </section>
@@ -151,6 +168,6 @@
     </footer>
   </main>
 
-  <script type="module" src="/demo.js?v=0.2.0-1"></script>
+  <script type="module" src="/demo.js?v=0.3.0-1"></script>
 </body>
 </html>

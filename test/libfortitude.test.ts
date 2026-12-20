@@ -4,11 +4,13 @@ import {
   bytesToHex,
   decodeFortAddress,
   decodeI256Le,
+  decodeShieldedAddress,
   decodeU256Le,
   DEFAULT_CHAIN_ID,
   encodeFrc20Init,
   encodeFrc20Transfer,
   encodeFrc20TransferToAddress,
+  encodeShieldedAddress,
   encodeSupportsInterface,
   encodeTestnetFaucetDrip,
   fip4SelectorHex,
@@ -17,16 +19,22 @@ import {
   FRC165_INTERFACE_ID,
   FRC20_INTERFACE_ID,
   frc20BalanceStorageKeyHex,
+  getWalletShieldedAddress,
+  getWalletShieldedContractTag,
   hashPublicTxBody,
   i256le,
+  initFortZk,
   parseTag32,
   parseUnits,
   resolveFrc20RecipientTag,
+  sealShieldedNote,
   stringifyJsonWithBigInt,
+  tryOpenShieldedNote,
   u256le,
   verifyMlDsa65,
   WEBAUTHN_PRF_DERIVATION_VERSION,
   WebAuthnPrfWallet,
+  zkNullifier,
 } from "../src/index.js";
 
 test("WebAuthnPrfWallet v1 derivation, v3 sender-bound tx IDs, 18-decimal BigInt signing & zeroize()", () => {
@@ -150,4 +158,37 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
   const keyHex = frc20BalanceStorageKeyHex(bytesToHex(tag));
   assert.ok(keyHex.startsWith("623a"));
   assert.equal(keyHex.length, 68);
+});
+
+test("fort_zk.wasm client-side ML-KEM-768 note sealing/opening, forts1: address & Rescue-Prime caller_tag", async () => {
+  await initFortZk();
+  const alice = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x31), 0);
+  const bob = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x32), 0);
+
+  const bobPay = getWalletShieldedAddress(bob);
+  const encoded = encodeShieldedAddress(bobPay);
+  assert.ok(encoded.startsWith("forts1:"));
+  const decoded = decodeShieldedAddress(encoded);
+  assert.deepEqual(decoded.spend_pk, bobPay.spend_pk);
+  assert.deepEqual(decoded.viewing_ek, bobPay.viewing_ek);
+
+  // Two notes sealed to Bob MUST be completely unlinkable (fresh ML-KEM-768 ciphertext, stealth_pk_hash, commitment)
+  const amount = parseUnits("2.5", FORT_DECIMALS);
+  const s1 = sealShieldedNote(bobPay, amount);
+  const s2 = sealShieldedNote(bobPay, amount);
+  assert.notEqual(bytesToHex(s1.note.commitment), bytesToHex(s2.note.commitment));
+  assert.notEqual(bytesToHex(s1.note.stealth_pk_hash), bytesToHex(s2.note.stealth_pk_hash));
+
+  // Bob opens his notes; Alice cannot!
+  const openedBob = tryOpenShieldedNote(bob, s1.note.commitment, s1.encrypted);
+  assert.ok(openedBob !== null);
+  assert.equal(openedBob.value, amount);
+  assert.equal(tryOpenShieldedNote(alice, s1.note.commitment, s1.encrypted), null);
+
+  // Nullifier & anonymous contract tag are deterministic for Bob and unlinkable to fort1...
+  const nf = zkNullifier(bob.spendKey, openedBob.commitment);
+  assert.equal(nf.length, 32);
+  const tag = getWalletShieldedContractTag(bob, alice.address);
+  assert.equal(tag.length, 32);
+  assert.notEqual(bytesToHex(tag), bytesToHex(bob.identity.addressBytes));
 });

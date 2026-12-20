@@ -6,6 +6,7 @@ import {
   stringifyJsonWithBigInt,
   TxEnvelope,
 } from "./crypto.js";
+import { ShieldedNoteRecord, NoteMerklePath, ShieldedTxEnvelope } from "./shielded.js";
 import { decodeFip4String } from "./abi.js";
 import {
   encodeFrc20BalanceOf,
@@ -200,22 +201,31 @@ export class FortitudeRpcClient {
   /**
    * Reads a holder's FRC-20 balance via deterministic read-only `balanceOf(tag32)` call first
    * (guaranteed identical across Forlica & Rust contracts — `[P1-07]`), falling back to canonical
-   * `b:<tag32>` storage lookup if `/call` is unavailable.
+   * `b:<tag32>` storage lookup ONLY if `/call` fails. Throws explicitly if both paths fail or
+   * return an unrecognized byte width so unavailable/unsupported contracts are never masked as `0n`.
    */
   async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+    let callErr: unknown = null;
     try {
       const out = await this.callContract(contractAddress, encodeFrc20BalanceOf(ownerTag));
       if (out.length === 32) return decodeU256Le(out);
       if (out.length === 16) return decodeU128Le(out);
-    } catch {
-      // Fallback to direct canonical KV storage read
+      callErr = new Error(`unsupported FRC-20 balanceOf return length: ${out.length}`);
+    } catch (e) {
+      callErr = e;
     }
     const keyHex = frc20BalanceStorageKeyHex(ownerTag);
     const val = await this.getStorage(contractAddress, keyHex);
-    if (!val) return 0n;
+    if (val === null) {
+      const nameVal = await this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name"));
+      if (nameVal !== null) return 0n;
+      throw new Error(
+        `FRC-20 balance unavailable for ${contractAddress}: ${callErr instanceof Error ? callErr.message : String(callErr)}`
+      );
+    }
     if (val.length === 32) return decodeU256Le(val);
     if (val.length === 16) return decodeU128Le(val);
-    return 0n;
+    throw new Error(`unsupported FRC-20 storage balance width: ${val.length}`);
   }
 
   /**
@@ -268,14 +278,28 @@ export class FortitudeRpcClient {
     return this.getFrc20Balance(contractAddress, ownerTag);
   }
 
-  listNotes(opts: { from?: number; limit?: number; compact?: boolean } = {}): Promise<any[]> {
+  listNotes(opts: { from?: number; limit?: number; compact?: boolean } = {}): Promise<ShieldedNoteRecord[]> {
     const from = opts.from ?? 0;
     const limit = opts.limit ?? 100;
     const compact = opts.compact ? "&compact=1" : "";
     return this.get(`/notes?from=${from}&limit=${limit}${compact}`);
   }
 
-  submitTx(envelope: TxEnvelope): Promise<{ tx_hash: string; relayed?: boolean }> {
+  getNoteMerklePath(leafIndex: number): Promise<{ note_root: string; path: NoteMerklePath }> {
+    return this.get(`/note-path/${leafIndex}`);
+  }
+
+  isNullifierSpent(nullifierHex: string): Promise<{ nullifier: string; spent: boolean }> {
+    return this.get(`/nullifier/${encodeURIComponent(nullifierHex.replace(/^0x/, ""))}`);
+  }
+
+  getFinalityCertificate(height?: number): Promise<any> {
+    return height === undefined ? this.get("/finality/latest") : this.get(`/finality/${height}`);
+  }
+
+  submitTx(
+    envelope: TxEnvelope | ShieldedTxEnvelope
+  ): Promise<{ tx_hash: string; relayed?: boolean }> {
     return this.post("/tx", envelope);
   }
 
