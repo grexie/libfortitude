@@ -247,8 +247,11 @@ export class WebAuthnPrfWallet {
 
   /** Shareable ShieldedPaymentAddress JSON (safe to share for receiving unlinkable shielded FORT). */
   get shieldedPaymentAddress(): ShieldedPaymentAddress {
+    const combined = new Uint8Array(this.spendPk.length + this.viewing.encapsulationKey.length);
+    combined.set(this.spendPk, 0);
+    combined.set(this.viewing.encapsulationKey, this.spendPk.length);
     return {
-      display_id: deriveFortAddress(this.viewing.encapsulationKey),
+      display_id: deriveFortAddress(combined),
       spend_pk: Array.from(this.spendPk),
       viewing_ek: Array.from(this.viewing.encapsulationKey),
     };

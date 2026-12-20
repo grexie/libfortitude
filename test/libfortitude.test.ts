@@ -234,3 +234,70 @@ test("v0.4.0 P1/06: explicit expectedChainId (4080), txHash matching, and out_of
   });
   assert.equal(wrongHash.status, "tx_hash_mismatch");
 });
+
+test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & decodeShieldedAddress + V5 wallet release check", async () => {
+  await initFortZk();
+
+  // [A14] Exact pinned Grexie treasury address (unchanged beneficiary!)
+  const GREXIE_TREASURY =
+    "forts1:VTJfjustLlL3bXSt4xspo3GUqYyR8e5M-pRNHt-BK_tqq3y-HMs2SmmMAAa_F4AOK6Md4ndj1bajhUPlKzl4UBbP1i3oIV2ezBuqUn6Lq36jO2TOSx8ANAX0A4imlGbY214h646VxxOmU0ixfMhooC0wqH9LQqmQ1TIoeGnB-z0AGYdEKqBZQ4wOnDJ6YkhvlGRuGSP8RoTRoJKoEpvLqSKQeoHe2a9Bi0jWzDgFXFgL0gpfpQ8KymmvM6pCbFLcjGFPRGOk7COP5cr2EFI8q01RBcWZwyEr4ravqoLvILUfMDMkEWjyGQ-V6pLqiBTIImcAsFRts8bfcQszYY9MYlYgwMWXGV7X0rIRSclvFs7Kax3GZgh3R34rmEG2yylH_CJ36Me6LDTGKLid6B__CJid2jt4FqgymYfk4IzpdVS8aFLoU4kfiU9o_LQj4TAlAY8C7KLHQpJ4xpWx3BtRrHcYizD3e07sCFqg9mTyKXDzFhs_GBP-Gq56lsBTk0VRaGEhyY49XBHHEpvXDMriyWMMVRRHu49VhGY20hqsIsk00QvcIFwOOnwXfLJnZ2GGCWh4xx2CZgTnN3lIq0MbEMaUS32ew2nThqoxtZvcyleZC2hY1FcJqgBOlw6rZqF3C7XcdMUrLDXmKb3rYcajiiAbVrL-0Y3zCH8sjCZLeVDutwDMQG3VvHULsG72KT3_TFdU2CstpY2OCaQifLUWaoQuWDQ57BLJ1UYvWYE-u8knkK6Sk7Z3Bccyt8MTm3WhAUFlNGiGdZIE5KDsGGOCt5ubR2vg6Zuc8yBy5c9S9mSScT5Go8BFhFwje1fU0DMgWlf61hrVI4RmuaV5CDU0RF8XWpA7uC_RSnUN80fCtaqw_B-7NTTwJwN63LgE5kTlc7ib1oGRNk4hwiyBESYtZYJNMIDgZc8J-0LpMjMVFajGJGx_e2f9ViGOZcLYozlHqq3PtXX4yWWskE2atoATplAu07fgZzdHuIYdV6ABe5qIw29coIaqBU9eJkdvS8nbkqgWizowWyeW8jnoV4StdwUA5cHnE5FES55WNjlcokbFcUwZRX81Q6BCImQ-I5NPklFpnJ4n3BLP1Bf9KzBe8MgjS4ZtGFFdPJhGZR0odRm1SmBhBJYcWL-wpGKLZhFWm7TbRswzGc64TI30ezf_YxylY8_LF7jBtqOVt1N2CmZcE7T4HGEZ6jhDdan54ERB9KmUAc3HNzvjhUB7AGoOKrNEtjIBGiKKJyFxbM39sLAR-a0ZASp_Cjv23L2LcRrW6kVDkCidIUg5NyvqphQsOirNKR7zVm7H3EL0AnfLO0fjQhdoGD0asbMyLBzKiRlBYX69qz30PFD2i22LognuNLVpRq8Oowb7ipvqZDBvUAk6klkFpS5Bw3gIm0UF0Qt1uQHPFkcSgAuMW8_6Zxn6qXp3HLwVIsj4I48ctc6ZeqCUt3ZSBpz68xcbJnpTIacpwpkaMgpoIgaduy3IzHZ8ZkpCgAb0GkZcJY6_SITnJBBVzHI0940fARdGGC5me8hj48rHyovo6mGekhQBQXQxah8oWbma170rTD8HDDrM-yIP4X1w2HppC_cllcX7_hNzT0HFrDGwUi76pisGOJOs-w";
+  const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY);
+  assert.equal(
+    decodedTreasury.display_id,
+    "fort1tp35kst9k8qc8qd3hguqyjxzgxlcccrrl2aa8n9dngg4src66aksvdph3m"
+  );
+  assert.equal(
+    bytesToHex(new Uint8Array(decodedTreasury.spend_pk)),
+    "55325f8eeb2d2e52f76d74ade31b29a37194a98c91f1ee4cfa944d1edf812bfb"
+  );
+
+  // WebAuthnPrfWallet.shieldedPaymentAddress MUST derive the exact same display_id as decodeShieldedAddress & Rust!
+  const w = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x77), 0);
+  const direct = w.shieldedPaymentAddress;
+  const roundTripped = decodeShieldedAddress(encodeShieldedAddress(direct));
+  assert.equal(
+    direct.display_id,
+    roundTripped.display_id,
+    "WebAuthnPrfWallet display_id MUST match canonical spend_pk || viewing_ek digest"
+  );
+
+  // [A05] Wallet release check: verify expectedChainId === 4080, txHash enforcement, and pinned-roster finality!
+  assert.equal(DEFAULT_CHAIN_ID, 4080);
+  const fakeRpc: any = {
+    getNearestFinalityCertificate: async () => null,
+    getBlockHeader: async () => null,
+  };
+  const receipt4080: any = {
+    tx_hash: Array(32).fill(0xab),
+    block_height: 20,
+    tx_index: 0,
+    success: true,
+    status: "Success",
+    fuel_consumed: 32000,
+    gas_paid: 5000000,
+    base_fee_burned: 320000,
+    priority_tip: 4680000,
+    deployed_contract: null,
+    output: [],
+  };
+  const badCert: any = {
+    chain_id: 4080,
+    genesis_hash: Array(32).fill(0),
+    height: 20,
+    block_hash: Array(32).fill(0),
+    roots: { state_root: [], accounts_root: [], note_root: [], nullifier_root: [] },
+    manifest_hash: Array(32).fill(0),
+    attestations: [],
+  };
+  const failedFinality = await verifyReceiptDetailed(fakeRpc, receipt4080, badCert, {
+    expectedChainId: 4080,
+    expectedTxHashHex: "ab".repeat(32),
+    pinnedRoster: [
+      "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",
+      "fort12h3t87w2c8rp8e65rcfjdp7c4r422d684wulc9d7ss6r4lwlhy2s7slhwa",
+      "fort1h3wsw3jddwd2wu9n8mld4ynr4em46nuux5cj7avarxz3l0tgy7tqx4amkk",
+    ],
+    minQuorum: 2,
+  });
+  assert.notEqual(failedFinality.status, "verified", "unsigned cert MUST NOT verify against pinned roster");
+});
