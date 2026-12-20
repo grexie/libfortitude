@@ -1,12 +1,24 @@
 import {
   bytesToHex,
+  concatBytes,
+  decodeFortAddress,
   decodeU128Le,
   decodeU256Le,
+  deriveFortAddress,
   hexToBytes,
+  sha3256,
   stringifyJsonWithBigInt,
   TxEnvelope,
+  u32le,
+  u64le,
+  verifyMlDsa65,
 } from "./crypto.js";
-import { ShieldedNoteRecord, NoteMerklePath, ShieldedTxEnvelope } from "./shielded.js";
+import {
+  defaultGenesisHash,
+  NoteMerklePath,
+  ShieldedNoteRecord,
+  ShieldedTxEnvelope,
+} from "./shielded.js";
 import { decodeFip4String } from "./abi.js";
 import {
   encodeFrc20BalanceOf,
@@ -24,15 +36,121 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
 
 export interface NodeStatus {
+  version?: string;
   chain_id: number;
   height: number;
+  finalized_height?: number;
+  history_complete?: boolean;
+  history_synced_floor?: number;
   slot_ms: number;
   mempool_len: number;
   validator: string;
+  trusted_validators?: string[];
+  shielded_verifier?: string;
   state_root: string;
   accounts_root: string;
   note_root: string;
   nullifier_root: string;
+}
+
+export interface StateCheckpointJson {
+  chain_id: number;
+  genesis_hash: number[];
+  protocol_version: number;
+  height: number;
+  timestamp_ms: number;
+  block_hash: number[];
+  roots: {
+    state_root: number[];
+    accounts_root: number[];
+    note_root: number[];
+    nullifier_root: number[];
+  };
+  manifest_hash: number[];
+  validator: string;
+  sig_alg: string;
+  pubkey: number[];
+  signature: number[];
+}
+
+export interface FinalityCertificateJson {
+  chain_id: number;
+  genesis_hash: number[];
+  height: number;
+  block_hash: number[];
+  roots: {
+    state_root: number[];
+    accounts_root: number[];
+    note_root: number[];
+    nullifier_root: number[];
+  };
+  manifest_hash: number[];
+  attestations: StateCheckpointJson[];
+}
+
+const CKPT_DOMAIN = new TextEncoder().encode("fort:ckpt:v2:");
+
+function eqBytes(a: number[], b: Uint8Array | number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/**
+ * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`):
+ * verifies each ML-DSA-65 attestation over `fort:ckpt:v2:`, checks `deriveFortAddress(pubkey) === validator`,
+ * checks membership in `trustedValidators`, and requires `>= minQuorum` distinct agreeing signers.
+ */
+export function verifyFinalityCertificate(
+  cert: FinalityCertificateJson,
+  expectedChainId: number,
+  trustedValidators: string[],
+  minQuorum = 2
+): boolean {
+  if (!cert || cert.chain_id !== expectedChainId || minQuorum <= 0) return false;
+  const expectedGenesis = defaultGenesisHash(expectedChainId);
+  if (!eqBytes(cert.genesis_hash, expectedGenesis)) return false;
+  const trustedSet = new Set(trustedValidators);
+  const distinct = new Set<string>();
+  for (const att of cert.attestations || []) {
+    if (
+      att.chain_id !== expectedChainId ||
+      att.height !== cert.height ||
+      !eqBytes(att.genesis_hash, expectedGenesis) ||
+      !eqBytes(att.block_hash, cert.block_hash) ||
+      !eqBytes(att.manifest_hash, cert.manifest_hash) ||
+      !eqBytes(att.roots.state_root, cert.roots.state_root) ||
+      !eqBytes(att.roots.accounts_root, cert.roots.accounts_root) ||
+      !eqBytes(att.roots.note_root, cert.roots.note_root) ||
+      !eqBytes(att.roots.nullifier_root, cert.roots.nullifier_root)
+    ) {
+      return false;
+    }
+    if (trustedSet.size > 0 && !trustedSet.has(att.validator)) return false;
+    const pk = new Uint8Array(att.pubkey);
+    const sig = new Uint8Array(att.signature);
+    if (deriveFortAddress(pk) !== att.validator) return false;
+    const digest = sha3256(
+      concatBytes(
+        CKPT_DOMAIN,
+        u64le(att.chain_id),
+        new Uint8Array(att.genesis_hash),
+        u32le(att.protocol_version),
+        u64le(att.height),
+        u64le(att.timestamp_ms),
+        new Uint8Array(att.block_hash),
+        new Uint8Array(att.roots.state_root),
+        new Uint8Array(att.roots.accounts_root),
+        new Uint8Array(att.roots.note_root),
+        new Uint8Array(att.roots.nullifier_root),
+        new Uint8Array(att.manifest_hash),
+        decodeFortAddress(att.validator)
+      )
+    );
+    if (!verifyMlDsa65(pk, digest, sig)) return false;
+    distinct.add(att.validator);
+  }
+  return distinct.size >= minQuorum;
 }
 
 export interface AccountState {
@@ -160,7 +278,7 @@ export class FortitudeRpcClient {
     return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`);
   }
 
-  getTxStatus(txHashHex: string): Promise<{ status: "finalized" | "included" | "failed" | "pending" | "unknown"; receipt?: TxReceipt }> {
+  getTxStatus(txHashHex: string): Promise<{ status: "finalized" | "included" | "failed" | "pending" | "history_syncing" | "unknown"; receipt?: TxReceipt; history_synced_floor?: number }> {
     return this.get(`/tx-status/${txHashHex.replace(/^0x/, "")}`);
   }
 
@@ -293,7 +411,7 @@ export class FortitudeRpcClient {
     return this.get(`/nullifier/${encodeURIComponent(nullifierHex.replace(/^0x/, ""))}`);
   }
 
-  getFinalityCertificate(height?: number): Promise<any> {
+  getFinalityCertificate(height?: number): Promise<FinalityCertificateJson> {
     return height === undefined ? this.get("/finality/latest") : this.get(`/finality/${height}`);
   }
 

@@ -17,8 +17,9 @@ import {
   parseUnits,
   resolveFrc20RecipientTag,
   scanOwnedNotes,
+  verifyFinalityCertificate,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.3.0-1";
+} from "/libfortitude.browser.js?v=0.3.1-1";
 
 const SHIELDED_TRANSFER_FEE = 5_000_000n;
 const SHIELDED_CALL_FEE = 10_000_000n;
@@ -29,6 +30,7 @@ let frc20Contract = null;
 let frc20Meta = { name: "Fortitude Test Token", symbol: "tFRC20", decimals: 18, iconUrl: "" };
 let currentNonce = 0;
 let chainId = DEFAULT_CHAIN_ID;
+let trustedValidators = [];
 let unsubBlocks = null;
 let balanceRefreshInFlight = false;
 let zkReadyPromise = null;
@@ -140,15 +142,24 @@ async function trackTxLifecycle(entry, txHash) {
     entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed}`;
     renderActivity();
 
-    // Poll briefly for quorum finality confirmation ([P1-06]) so Included vs Finalized are distinct!
+    // Independently verify quorum FinalityCertificate signatures client-side (`[P1-06]`, `[P0-02]`)!
     (async () => {
       for (let i = 0; i < 15; i++) {
         try {
           const st = await rpc.getTxStatus(txHash);
           if (st.status === "finalized") {
-            entry.state = "finalized";
-            renderActivity();
-            return;
+            const cert = await rpc.getFinalityCertificate();
+            const minQ = trustedValidators.length >= 2 ? 2 : 1;
+            if (
+              cert &&
+              cert.height >= receipt.block_height &&
+              verifyFinalityCertificate(cert, chainId, trustedValidators, minQ)
+            ) {
+              entry.state = "finalized";
+              entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed} · ${cert.attestations.length}-validator cert verified`;
+              renderActivity();
+              return;
+            }
           }
         } catch {}
         await new Promise((r) => setTimeout(r, 700));
@@ -203,6 +214,9 @@ async function checkNetwork() {
   try {
     const st = await rpc.getStatus();
     chainId = st.chain_id;
+    if (Array.isArray(st.trusted_validators)) {
+      trustedValidators = st.trusted_validators;
+    }
     $("net-dot").className = "dot online";
     if (!$("net-label").textContent.includes("WS")) {
       $("net-label").textContent = `Block #${st.height} · Chain ${st.chain_id}`;
