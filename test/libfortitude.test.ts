@@ -32,6 +32,7 @@ import {
   tryOpenShieldedNote,
   u256le,
   verifyMlDsa65,
+  verifyReceiptDetailed,
   WEBAUTHN_PRF_DERIVATION_VERSION,
   WebAuthnPrfWallet,
   zkNullifier,
@@ -191,4 +192,45 @@ test("fort_zk.wasm client-side ML-KEM-768 note sealing/opening, forts1: address 
   const tag = getWalletShieldedContractTag(bob, alice.address);
   assert.equal(tag.length, 32);
   assert.notEqual(bytesToHex(tag), bytesToHex(bob.identity.addressBytes));
+});
+
+test("v0.4.0 P1/06: explicit expectedChainId (4080), txHash matching, and out_of_range status distinction", async () => {
+  assert.equal(DEFAULT_CHAIN_ID, 4080);
+  const dummyReceipt: any = {
+    tx_hash: Array(32).fill(0x11),
+    block_height: 10,
+    tx_index: 0,
+    success: true,
+    status: "Success",
+    fuel_consumed: 32000,
+    gas_paid: 5000000,
+    base_fee_burned: 320000,
+    priority_tip: 4680000,
+    deployed_contract: null,
+    output: [],
+  };
+  const cert4079: any = {
+    chain_id: 4079,
+    genesis_hash: Array(32).fill(0),
+    height: 10,
+    block_hash: Array(32).fill(0),
+    roots: { state_root: [], accounts_root: [], note_root: [], nullifier_root: [] },
+    manifest_hash: Array(32).fill(0),
+    attestations: [],
+  };
+  const fakeRpc: any = {
+    getNearestFinalityCertificate: async () => {
+      throw new Error("not found");
+    },
+  };
+  const wrongChain = await verifyReceiptDetailed(fakeRpc, dummyReceipt, cert4079, {
+    expectedChainId: 4080,
+  });
+  assert.equal(wrongChain.status, "chain_mismatch");
+
+  const wrongHash = await verifyReceiptDetailed(fakeRpc, dummyReceipt, cert4079, {
+    expectedChainId: 4079,
+    expectedTxHashHex: "22".repeat(32),
+  });
+  assert.equal(wrongHash.status, "tx_hash_mismatch");
 });

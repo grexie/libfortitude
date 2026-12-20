@@ -4,6 +4,7 @@ import {
   decodeFortAddress,
   decodeU128Le,
   decodeU256Le,
+  DEFAULT_CHAIN_ID,
   deriveFortAddress,
   hexToBytes,
   sha3256,
@@ -37,9 +38,9 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
 
 /**
- * Separately distributed pinned Fortitude v0.3.2 Testnet (Chain 4079) validator roster (`[P1-06]`).
- * Clients MUST verify quorum certificates against a pinned roster rather than trusting a single
- * RPC provider's self-reported validator list.
+ * Separately distributed pinned Fortitude v0.4.0 Testnet (Chain 4080, Protocol V5 Shielded-Only)
+ * validator roster (`[P1-06]`). Clients MUST verify quorum certificates against a pinned roster
+ * and an explicit `expectedChainId` rather than trusting a single RPC provider's self-reported state.
  */
 export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
   "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",
@@ -50,6 +51,8 @@ export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
 export interface NodeStatus {
   version?: string;
   chain_id: number;
+  protocol_version?: number;
+  shielded_only?: boolean;
   height: number;
   finalized_height?: number;
   history_complete?: boolean;
@@ -185,46 +188,133 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
   );
 }
 
+export interface ReceiptVerificationResult {
+  status: "verified" | "out_of_range" | "chain_mismatch" | "tx_hash_mismatch" | "invalid";
+  certHeight?: number;
+  reason?: string;
+}
+
+export interface VerifyReceiptOptions {
+  expectedChainId?: number;
+  expectedTxHashHex?: string;
+  pinnedRoster?: readonly string[];
+  minQuorum?: number;
+  maxHops?: number;
+}
+
 /**
  * Independently verifies a transaction receipt against a quorum-signed `FinalityCertificate`
- * using a separately distributed pinned validator roster (`[P1-06]`):
- * 1. Verifies `cert` ML-DSA-65 attestations against `pinnedRoster` (`>= minQuorum`).
- * 2. Fetches `receipt`'s block (`?witnesses=false`), verifies `receipt` is committed in
- *    `block.header.receipts_root` via `computeListRoot(receipts.map(computeReceiptDigest))`.
- * 3. Walks header `parent_hash` links from `cert.height` down to `receipt.block_height`,
- *    proving cryptographic inclusion of the exact receipt in the certified chain!
+ * using a separately distributed pinned validator roster AND explicit network/tx-ID binding (`[P1-06]`):
+ * 1. Enforces `expectedChainId` (default `DEFAULT_CHAIN_ID = 4080`) so certificates from retired chains fail!
+ * 2. When `expectedTxHashHex` is supplied, verifies `receipt.tx_hash` matches the locally submitted tx ID.
+ * 3. If `cert.height - receipt.block_height > maxHops` (default 64), automatically queries
+ *    `GET /finality/at/:height` for a nearer persisted checkpoint so historical receipts verify cleanly!
+ * 4. Clearly distinguishes `"out_of_range"`, `"chain_mismatch"`, `"tx_hash_mismatch"`, and `"invalid"`.
+ */
+export async function verifyReceiptDetailed(
+  rpc: FortitudeRpcClient,
+  receipt: TxReceipt,
+  cert: FinalityCertificateJson,
+  opts: VerifyReceiptOptions = {}
+): Promise<ReceiptVerificationResult> {
+  const expectedChainId = opts.expectedChainId ?? DEFAULT_CHAIN_ID;
+  const pinnedRoster = opts.pinnedRoster ?? FORTITUDE_TESTNET_ROSTER;
+  const minQuorum = opts.minQuorum ?? 2;
+  const maxHops = opts.maxHops ?? 64;
+
+  if (opts.expectedTxHashHex) {
+    const expectedClean = opts.expectedTxHashHex.replace(/^0x/i, "").toLowerCase();
+    const actualClean = bytesToHex(new Uint8Array(receipt.tx_hash)).toLowerCase();
+    if (actualClean !== expectedClean) {
+      return {
+        status: "tx_hash_mismatch",
+        reason: `receipt tx_hash ${actualClean} != expected ${expectedClean}`,
+      };
+    }
+  }
+
+  let activeCert = cert;
+  if (!activeCert || activeCert.chain_id !== expectedChainId) {
+    return {
+      status: "chain_mismatch",
+      reason: `certificate chain_id ${activeCert?.chain_id} != expected ${expectedChainId}`,
+    };
+  }
+  if (receipt.block_height > activeCert.height) {
+    return { status: "invalid", reason: "receipt height exceeds certificate height" };
+  }
+
+  // If receipt is further than `maxHops` behind `activeCert`, try fetching a nearer persisted checkpoint!
+  if (activeCert.height - receipt.block_height > maxHops) {
+    try {
+      const nearer = await rpc.getNearestFinalityCertificate(receipt.block_height);
+      if (nearer && nearer.chain_id === expectedChainId && nearer.height >= receipt.block_height) {
+        activeCert = nearer;
+      }
+    } catch {
+      // fall through to explicit out_of_range check below
+    }
+  }
+
+  if (!verifyFinalityCertificate(activeCert, expectedChainId, Array.from(pinnedRoster), minQuorum)) {
+    return { status: "invalid", reason: "quorum FinalityCertificate failed ML-DSA-65 verification" };
+  }
+  if (activeCert.height - receipt.block_height > maxHops) {
+    return {
+      status: "out_of_range",
+      certHeight: activeCert.height,
+      reason: `receipt at height ${receipt.block_height} is ${activeCert.height - receipt.block_height} blocks behind nearest checkpoint #${activeCert.height} (maxHops=${maxHops})`,
+    };
+  }
+
+  let expectedHash = new Uint8Array(activeCert.block_hash);
+  for (let h = activeCert.height; h >= receipt.block_height; h--) {
+    if (h === receipt.block_height) {
+      const blk = await rpc.getBlock(h, { witnesses: false });
+      const hdrHash = computeBlockHeaderHash(blk.header);
+      if (!eqBytes(hdrHash, expectedHash)) {
+        return { status: "invalid", reason: `block #${h} header hash does not match certified parent chain` };
+      }
+      const digests = (blk.receipts as TxReceipt[]).map(computeReceiptDigest);
+      const rcptRoot = computeListRoot(digests);
+      if (!eqBytes(rcptRoot, blk.header.receipts_root)) {
+        return { status: "invalid", reason: `block #${h} receipts_root mismatch` };
+      }
+      const targetDigest = computeReceiptDigest(receipt);
+      if (!digests.some((d) => eqBytes(d, targetDigest))) {
+        return { status: "invalid", reason: `receipt digest not found in block #${h} receipts_root` };
+      }
+      return { status: "verified", certHeight: activeCert.height };
+    }
+    const hdr = await rpc.getBlockHeader(h);
+    const hdrHash = computeBlockHeaderHash(hdr);
+    if (!eqBytes(hdrHash, expectedHash)) {
+      return { status: "invalid", reason: `header #${h} hash does not match certified chain` };
+    }
+    expectedHash = new Uint8Array(hdr.parent_hash);
+  }
+  return { status: "invalid", reason: "header walk terminated without matching receipt height" };
+}
+
+/**
+ * Boolean convenience wrapper around `verifyReceiptDetailed` (`[P1-06]`).
  */
 export async function verifyReceiptAgainstCertificate(
   rpc: FortitudeRpcClient,
   receipt: TxReceipt,
   cert: FinalityCertificateJson,
   pinnedRoster: readonly string[] = FORTITUDE_TESTNET_ROSTER,
-  minQuorum = 2
+  minQuorum = 2,
+  expectedChainId = DEFAULT_CHAIN_ID,
+  expectedTxHashHex?: string
 ): Promise<boolean> {
-  if (!verifyFinalityCertificate(cert, cert.chain_id, Array.from(pinnedRoster), minQuorum)) {
-    return false;
-  }
-  if (receipt.block_height > cert.height) return false;
-  // Walk header chain backwards from cert.height down to receipt.block_height (max 64 hops)
-  if (cert.height - receipt.block_height > 64) return false;
-  let expectedHash = new Uint8Array(cert.block_hash);
-  for (let h = cert.height; h >= receipt.block_height; h--) {
-    if (h === receipt.block_height) {
-      const blk = await rpc.getBlock(h, { witnesses: false });
-      const hdrHash = computeBlockHeaderHash(blk.header);
-      if (!eqBytes(hdrHash, expectedHash)) return false;
-      const digests = (blk.receipts as TxReceipt[]).map(computeReceiptDigest);
-      const rcptRoot = computeListRoot(digests);
-      if (!eqBytes(rcptRoot, blk.header.receipts_root)) return false;
-      const targetDigest = computeReceiptDigest(receipt);
-      return digests.some((d) => eqBytes(d, targetDigest));
-    }
-    const hdr = await rpc.getBlockHeader(h);
-    const hdrHash = computeBlockHeaderHash(hdr);
-    if (!eqBytes(hdrHash, expectedHash)) return false;
-    expectedHash = new Uint8Array(hdr.parent_hash);
-  }
-  return false;
+  const res = await verifyReceiptDetailed(rpc, receipt, cert, {
+    expectedChainId,
+    expectedTxHashHex,
+    pinnedRoster,
+    minQuorum,
+  });
+  return res.status === "verified";
 }
 
 /**
@@ -544,6 +634,11 @@ export class FortitudeRpcClient {
 
   getFinalityCertificate(height?: number): Promise<FinalityCertificateJson> {
     return height === undefined ? this.get("/finality/latest") : this.get(`/finality/${height}`);
+  }
+
+  /** Fetches the nearest persisted `FinalityCertificate` at or above `minHeight` (`[P1-06]`). */
+  getNearestFinalityCertificate(minHeight: number): Promise<FinalityCertificateJson> {
+    return this.get(`/finality/at/${minHeight}`);
   }
 
   submitTx(

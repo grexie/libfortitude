@@ -5,7 +5,7 @@ import { getMessage } from "@noble/post-quantum/utils";
 import { bech32m } from "@scure/base";
 
 export const FORT_ADDRESS_HRP = "fort";
-export const DEFAULT_CHAIN_ID = 4079;
+export const DEFAULT_CHAIN_ID = 4080;
 export const FORT_DECIMALS = 18;
 
 const te = new TextEncoder();

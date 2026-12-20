@@ -19,10 +19,11 @@ import {
   resolveFrc20RecipientTag,
   scanOwnedNotes,
   verifyFinalityCertificate,
-  verifyReceiptAgainstCertificate,
+  verifyReceiptDetailed,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js?v=0.3.2-1";
+} from "/libfortitude.browser.js?v=0.4.0-1";
 
+const EXPECTED_CHAIN_ID = DEFAULT_CHAIN_ID; // 4080 (Fortitude v0.4.0 Shielded-Only Testnet)
 const SHIELDED_TRANSFER_FEE = 5_000_000n;
 const SHIELDED_CALL_FEE = 10_000_000n;
 
@@ -145,7 +146,7 @@ async function trackTxLifecycle(entry, txHash) {
     renderActivity();
 
     // Independently verify BOTH the quorum FinalityCertificate against the pinned roster AND
-    // cryptographic receipt inclusion in the certified header chain (`[P1-06]`, `[P0-02]`)!
+    // explicit `EXPECTED_CHAIN_ID` (4080) + exact `expectedTxHashHex` inclusion in the certified header chain!
     (async () => {
       for (let i = 0; i < 15; i++) {
         try {
@@ -154,13 +155,15 @@ async function trackTxLifecycle(entry, txHash) {
             const cert = await rpc.getFinalityCertificate();
             const roster = FORTITUDE_TESTNET_ROSTER.length >= 2 ? FORTITUDE_TESTNET_ROSTER : trustedValidators;
             const minQ = roster.length >= 2 ? 2 : 1;
-            if (
-              cert &&
-              cert.height >= receipt.block_height &&
-              (await verifyReceiptAgainstCertificate(rpc, receipt, cert, roster, minQ))
-            ) {
+            const vRes = await verifyReceiptDetailed(rpc, receipt, cert, {
+              expectedChainId: EXPECTED_CHAIN_ID,
+              expectedTxHashHex: txHash,
+              pinnedRoster: roster,
+              minQuorum: minQ,
+            });
+            if (vRes.status === "verified") {
               entry.state = "finalized";
-              entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed} · receipt & ${cert.attestations.length}-validator cert verified`;
+              entry.detail = `tx: ${txHash} · fuel: ${receipt.fuel_consumed} · Chain ${EXPECTED_CHAIN_ID} receipt & ${cert.attestations.length}-validator cert verified`;
               renderActivity();
               return;
             }
@@ -185,9 +188,14 @@ function connectBlockStream() {
   try {
     unsubBlocks = rpc.subscribeBlocks(
       (ev) => {
-        chainId = ev.chain_id;
+        if (ev.chain_id !== EXPECTED_CHAIN_ID) {
+          $("net-dot").className = "dot offline";
+          $("net-label").textContent = `Wrong Chain ${ev.chain_id} (expected ${EXPECTED_CHAIN_ID})`;
+          return;
+        }
+        chainId = EXPECTED_CHAIN_ID;
         $("net-dot").className = "dot online";
-        $("net-label").textContent = `Block #${ev.height} · Chain ${ev.chain_id} · WS`;
+        $("net-label").textContent = `Block #${ev.height} · Chain ${EXPECTED_CHAIN_ID} · WS`;
         if (wallet) {
           refreshBalances(false);
         }
@@ -217,7 +225,12 @@ async function checkNetwork() {
   }
   try {
     const st = await rpc.getStatus();
-    chainId = st.chain_id;
+    if (st.chain_id !== EXPECTED_CHAIN_ID) {
+      $("net-dot").className = "dot offline";
+      $("net-label").textContent = `Wrong Chain ${st.chain_id} (expected ${EXPECTED_CHAIN_ID})`;
+      return;
+    }
+    chainId = EXPECTED_CHAIN_ID;
     if (Array.isArray(st.trusted_validators)) {
       trustedValidators = st.trusted_validators;
     }
@@ -557,25 +570,14 @@ function updatePrivacyUI() {
   const previewLabel = $("tx-preview-label");
   const submitBtn = $("btn-send-tx");
 
-  if (asset === "PUBLIC_FORT") {
-    banner.style.borderColor = "rgba(255,214,10,0.45)";
-    banner.style.background = "rgba(255,214,10,0.06)";
-    title.style.color = "#fde047";
-    title.textContent = "TRANSPARENT PUBLIC TRANSFER MODE";
-    body.innerHTML =
-      "Signs a <strong>public ML-DSA-65</strong> transfer: your <code>fort1...</code> address, recipient, and amount will be visible on-chain. Switch back to <strong>Private FORT</strong> for ZK-STARK privacy.";
-    toLabel.innerHTML = "Recipient Public Address (<code>fort1...</code>)";
-    toInput.placeholder = "fort1...";
-    previewLabel.textContent = "PRE-SIGN SUMMARY (PUBLIC TRANSPARENT TX)";
-    submitBtn.textContent = "Sign Public Tx with ML-DSA-65 & Broadcast";
-  } else if (asset === "SHIELDED_FRC20") {
+  if (asset === "SHIELDED_FRC20") {
     banner.style.borderColor = "rgba(168,85,247,0.5)";
     banner.style.background = "rgba(168,85,247,0.07)";
     title.style.color = "#d8b4fe";
     title.textContent = "SHIELDED GAS + PUBLIC FRC-20 CALLDATA (PRIVACY BOUNDARY)";
     body.innerHTML =
       "Funding note &amp; gas are shielded via <strong>Winterfell FRI ZK-STARK</strong> (zero <code>fort1...</code> address exposed). <strong>Visible on-chain:</strong> target contract, 68-byte FRC-20 transfer payload (recipient <code>tag32</code> + token amount), and your contract-scoped caller tag. RPC <code>/note-path</code> &amp; <code>/nullifier</code> queries disclose queried indices to the RPC host (point RPC URL to your own node for full metadata privacy).";
-    toLabel.innerHTML = "Recipient Private Tag (64-char hex) or <code>fort1...</code>";
+    toLabel.innerHTML = "Recipient Private Tag (64-char hex anonymous holder tag)";
     toInput.placeholder = "64-char hex anonymous tag…";
     previewLabel.textContent = "PRE-PROVE SUMMARY (VISIBLE CONTRACT FIELDS + SHIELDED GAS)";
     submitBtn.textContent = "Generate ZK-STARK Proof & Transfer Tokens";
@@ -583,9 +585,9 @@ function updatePrivacyUI() {
     banner.style.borderColor = "rgba(48,209,88,0.45)";
     banner.style.background = "rgba(48,209,88,0.06)";
     title.style.color = "#86efac";
-    title.textContent = "POST-QUANTUM SHIELDED MODE (v0.3.2 ZK-STARK)";
+    title.textContent = "POST-QUANTUM SHIELDED-ONLY NETWORK (v0.4.0 · CHAIN 4080)";
     body.innerHTML =
-      "Generates a <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are concealed on-chain (zero <code>fort1...</code> exposed). Note: RPC <code>/note-path</code> &amp; <code>/nullifier</code> lookups are visible to the configured RPC provider; self-host an RPC node for full network metadata privacy.";
+      "Non-anonymous public transactions are disabled at the consensus level (Protocol V5). Generates a <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are concealed on-chain (zero <code>fort1...</code> exposed). Note: RPC <code>/note-path</code> &amp; <code>/nullifier</code> lookups are visible to the configured RPC provider; self-host an RPC node for full network metadata privacy.";
     toLabel.innerHTML = "Recipient Shielded Payment Address (<code>forts1:...</code>)";
     toInput.placeholder = "forts1:...";
     previewLabel.textContent = "PRE-PROVE SUMMARY (PRIVATE ZK-STARK TX)";
@@ -607,11 +609,9 @@ function updateTxPreview() {
     const base = parseUnits(rawInput, dec);
     const norm = formatUnits(base, dec, 6);
     if (asset === "SHIELDED_FORT") {
-      el.textContent = `🛡️ PRIVATE STARK · ${norm} FORT → ${to ? shortAddr(to) : "(enter forts1:...)"} · Chain ${chainId} · Shielded fee: ${formatUnits(SHIELDED_TRANSFER_FEE, FORT_DECIMALS, 12)} FORT`;
-    } else if (asset === "SHIELDED_FRC20") {
-      el.textContent = `🛡️ STARK GAS + VISIBLE CALLDATA · ${norm} ${sym} → ${to ? shortAddr(to) : "(enter 64-char tag)"} · Contract ${frc20Contract ? shortAddr(frc20Contract) : "(loading)"} · Chain ${chainId} · Fee: ${formatUnits(SHIELDED_CALL_FEE, FORT_DECIMALS, 12)} FORT (0 disclosed native value)`;
+      el.textContent = `🛡️ PRIVATE STARK · ${norm} FORT → ${to ? shortAddr(to) : "(enter forts1:...)"} · Chain ${EXPECTED_CHAIN_ID} · Shielded fee: ${formatUnits(SHIELDED_TRANSFER_FEE, FORT_DECIMALS, 12)} FORT`;
     } else {
-      el.textContent = `🌐 PUBLIC TX · ${norm} FORT → ${to ? shortAddr(to) : "(enter fort1...)"} · Chain ${chainId} · Est. gas: 21,000+ @ 100 base/gas`;
+      el.textContent = `🛡️ STARK GAS + VISIBLE CALLDATA · ${norm} ${sym} → ${to ? shortAddr(to) : "(enter 64-char tag)"} · Contract ${frc20Contract ? shortAddr(frc20Contract) : "(loading)"} · Chain ${EXPECTED_CHAIN_ID} · Fee: ${formatUnits(SHIELDED_CALL_FEE, FORT_DECIMALS, 12)} FORT (0 disclosed native value)`;
     }
   } catch (e) {
     el.textContent = `Invalid amount: ${e.message}`;
@@ -745,44 +745,7 @@ $("btn-send-tx").addEventListener("click", async () => {
       }
       await refreshBalances(false);
     } else {
-      const amountBase = parseUnits(rawInput, FORT_DECIMALS);
-      if (amountBase <= 0n) throw new Error("Enter a positive FORT amount.");
-      const displayAmt = `${formatUnits(amountBase, FORT_DECIMALS, 6)} FORT`;
-      const body = {
-        chain_id: chainId,
-        gas_limit: 100_000,
-        gas_price: 100n,
-        read_set: [],
-        write_set: [],
-        kind: {
-          Public: {
-            sender: wallet.address,
-            nonce: currentNonce,
-            to,
-            value: amountBase,
-            data: [],
-          },
-        },
-      };
-      logConsole(`Signing PUBLIC transparent v3 transfer (${displayAmt}) with NIST ML-DSA-65…`);
-      const env = wallet.signPublicTx(body);
-      const resp = await rpc.submitTx(env);
-      const entry = addActivity({
-        label: `Public FORT: ${displayAmt}`,
-        detail: `tx: ${resp.tx_hash}`,
-        state: "pending",
-        txHash: resp.tx_hash,
-      });
-      const receipt = await trackTxLifecycle(entry, resp.tx_hash);
-      if (receipt) {
-        logConsole({
-          status: receipt.success ? "included" : "failed",
-          block_height: receipt.block_height,
-          tx_hash: resp.tx_hash,
-          fuel_consumed: receipt.fuel_consumed,
-        });
-      }
-      await refreshBalances(false);
+      throw new Error("Non-anonymous public transactions are disabled at the network level (Protocol V5).");
     }
   } catch (e) {
     logConsole(`Send failed: ${e.message}`);

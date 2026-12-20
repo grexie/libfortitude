@@ -15,7 +15,7 @@
       <a class="brand" href="https://fortitude.grexie.com">
         <img src="/logo.png" alt="Fortitude" width="30" height="30" />
         <span>Fortitude Wallet</span>
-        <span class="pill">v0.3.2 Testnet</span>
+        <span class="pill">v0.4.0 Testnet</span>
       </a>
       <div class="net-chip" id="net-chip">
         <span class="dot" id="net-dot"></span>
@@ -69,7 +69,7 @@
         </div>
         <div class="bal-sub" style="display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap;">
           <img id="frc20-icon" src="https://fortitude.grexie.com/tokens/tfrc20.svg" alt="" width="16" height="16" style="border-radius:50%;display:none;" />
-          <span id="bal-fir1">0 tFRC20 (Private)</span> · <span id="bal-public-fort">Public: 0 FORT</span> · <span id="acct-nonce">Nonce 0</span>
+          <span id="bal-fir1">0 tFRC20 (Private)</span> · <span id="bal-public-fort" style="color:#86efac;">Shielded-Only V5 (Chain 4080)</span>
         </div>
         <div class="action-row">
           <button class="action-btn" id="btn-drip-fort" type="button">🛡️ Faucet FORT</button>
@@ -87,9 +87,9 @@
       <!-- Send Panel -->
       <div class="panel active" id="panel-send">
         <div class="kv-box" id="privacy-banner" style="margin-bottom:12px;border-color:rgba(48,209,88,0.45);background:rgba(48,209,88,0.06);">
-          <div class="kv-label" id="privacy-banner-title" style="color:#86efac;font-weight:700;">POST-QUANTUM SHIELDED MODE (v0.3.0 ZK-STARK)</div>
+          <div class="kv-label" id="privacy-banner-title" style="color:#86efac;font-weight:700;">POST-QUANTUM SHIELDED-ONLY NETWORK (v0.4.0 · CHAIN 4080)</div>
           <div class="kv-val" id="privacy-banner-body" style="font-size:12px;line-height:1.45;">
-            Generates a real <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>. Sender, recipient, amount, and balance are hidden on-chain — zero <code>fort1...</code> address or ML-DSA-65 public key exposed.
+            Non-anonymous public transactions are disabled at the consensus level (Protocol V5). Every transfer generates a real <strong>Winterfell FRI ZK-STARK</strong> proof locally in <code>fort_zk.wasm</code> and encrypts notes with <strong>ML-KEM-768</strong>.
           </div>
         </div>
         <div class="field">
@@ -97,7 +97,6 @@
           <select id="send-asset">
             <option value="SHIELDED_FORT">🛡️ Private FORT (ZK-STARK Shielded · 18 decimals)</option>
             <option value="SHIELDED_FRC20" id="opt-frc20">🛡️ Private tFRC20 (ZK-STARK Anonymous Call · 18 decimals)</option>
-            <option value="PUBLIC_FORT">🌐 Public FORT (Transparent ML-DSA-65 · 18 decimals)</option>
           </select>
         </div>
         <div class="field">
@@ -138,7 +137,7 @@
         </div>
         <div class="kv-box">
           <div class="kv-label" style="display:flex;justify-content:space-between;align-items:center;">
-            <span>Optional Public Address (<code>fort1...</code> Transparent ML-DSA-65)</span>
+            <span>Derived ML-DSA-65 Identity Key (<code>fort1...</code> — Disabled for V5 Transfers)</span>
             <button class="btn-icon" id="btn-copy-public-addr" type="button" style="padding:3px 9px;font-size:11px;">Copy</button>
           </div>
           <div class="kv-val" id="key-fort-addr"></div>
@@ -168,6 +167,6 @@
     </footer>
   </main>
 
-  <script type="module" src="/demo.js?v=0.3.2-1"></script>
+  <script type="module" src="/demo.js?v=0.4.0-1"></script>
 </body>
 </html>
