@@ -5,7 +5,7 @@ import {
   encodeFir1Transfer,
   FortitudeRpcClient,
   WebAuthnPrfWallet,
-} from "/libfortitude.browser.js";
+} from "/libfortitude.browser.js?v=0.1.2-4";
 
 let wallet = null;
 let rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
@@ -218,13 +218,18 @@ $("btn-drip-fir1").addEventListener("click", async () => {
   }
 });
 
-$("send-asset").addEventListener("change", () => {
+function syncAmountLabel(resetValue = false) {
   const isFir1 = $("send-asset").value === "FIR1";
   $("send-amount-label").textContent = isFir1
     ? "Amount (tFIR1 tokens, 18 decimals)"
     : "Amount (base FORT units)";
-  $("send-amount").value = isFir1 ? "100" : "1000000";
-});
+  if (resetValue) {
+    $("send-amount").value = isFir1 ? "100" : "1000000";
+  }
+}
+
+$("send-asset").addEventListener("change", () => syncAmountLabel(true));
+syncAmountLabel(false);
 
 $("btn-send-tx").addEventListener("click", async () => {
   if (!wallet) return;
