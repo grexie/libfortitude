@@ -301,3 +301,106 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
   });
   assert.notEqual(failedFinality.status, "verified", "unsigned cert MUST NOT verify against pinned roster");
 });
+
+test("[R14 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation conformance (FIP-106/107 v2, FIP-108 manifest + FIP-113 range proof, FIP-101 vesting boundaries)", async () => {
+  const { sha3_256, shake256 } = await import("@noble/hashes/sha3");
+  const utf8 = (s: string) => new TextEncoder().encode(s);
+  const u64le = (n: bigint) => {
+    const b = new Uint8Array(8);
+    new DataView(b.buffer).setBigUint64(0, n, true);
+    return b;
+  };
+  const u32le = (n: number) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, n, true);
+    return b;
+  };
+  const concat = (...arrs: Uint8Array[]) => {
+    const out = new Uint8Array(arrs.reduce((s, a) => s + a.length, 0));
+    let o = 0;
+    for (const a of arrs) {
+      out.set(a, o);
+      o += a.length;
+    }
+    return out;
+  };
+
+  // [A08] Whole-sector arithmetic parity with Rust & FIP-102
+  const SECTOR_BYTES = 32n * 1024n * 1024n * 1024n;
+  assert.equal(1_000_000_000_000n / SECTOR_BYTES, 29n);
+  assert.equal((1024n ** 4n) / SECTOR_BYTES, 32n);
+
+  // [A11] Independent TypeScript recomputation of Rust r14_a11 canonical FIP-108 manifest_root
+  // MUST match Rust's `9c6400d8ed8a0dd3b4b80edd0780a6305690e532c63dbf635f963f4f882b2102` byte-for-byte!
+  const chainId = 4080n;
+  const genesis = sha3_256(concat(utf8("fort:genesis:v1:"), u64le(chainId)));
+  const checkpointHash = sha3_256(utf8("fort:r14:a11:checkpoint-20"));
+  const chunkBytes = 4096;
+
+  const merkleChunks = (buf: Uint8Array) => {
+    const leaves: Uint8Array[] = [];
+    for (let o = 0; o < buf.length; o += chunkBytes) {
+      leaves.push(sha3_256(concat(utf8("fort:fip113:lf:"), buf.slice(o, o + chunkBytes))));
+    }
+    let level = leaves;
+    while (level.length > 1) {
+      const next: Uint8Array[] = [];
+      for (let i = 0; i < level.length; i += 2) {
+        const l = level[i];
+        const r = i + 1 < level.length ? level[i + 1] : l;
+        next.push(sha3_256(concat(utf8("fort:fip113:nd1:"), l, r)));
+      }
+      level = next;
+    }
+    return { root: level[0], leaves };
+  };
+
+  const manifestParts: Uint8Array[] = [
+    utf8("fort:fip108:manifest:v2:"),
+    u64le(chainId),
+    genesis,
+    u64le(1n), // segment_id
+    u64le(1n), // start_height
+    u64le(20n), // end_height
+    u64le(20n), // checkpoint_height
+    checkpointHash,
+    new Uint8Array([6, 4]),
+    u32le(chunkBytes),
+  ];
+  for (let s = 0; s < 10; s++) {
+    const shard = shake256(concat(utf8("fort:fip108:shard:"), u32le(s)), { dkLen: 16384 });
+    const { root } = merkleChunks(shard);
+    const provider = sha3_256(new Uint8Array([0x70, s]));
+    manifestParts.push(root, provider, u64le(BigInt(s * 16384)));
+  }
+  const tsManifestRoot = bytesToHex(sha3_256(concat(...manifestParts)));
+  assert.equal(
+    tsManifestRoot,
+    "9c6400d8ed8a0dd3b4b80edd0780a6305690e532c63dbf635f963f4f882b2102",
+    "Independent TypeScript FIP-108 manifest_root MUST match Rust byte-for-byte!"
+  );
+
+  // [A14] Vesting boundary parity (epochs 2,190 and 87,600, duplicate release prevention)
+  const QUARTER = 2190n;
+  const TRANCHES = 40n;
+  const PER_TRANCHE = 250_000n * 10n ** 18n;
+  const claimed = new Set<bigint>();
+  const claimAt = (epoch: bigint) => {
+    const unlocked = epoch / QUARTER > TRANCHES ? TRANCHES : epoch / QUARTER;
+    let delta = 0n;
+    for (let k = 1n; k <= unlocked; k++) {
+      if (!claimed.has(k)) {
+        claimed.add(k);
+        delta += PER_TRANCHE;
+      }
+    }
+    return delta;
+  };
+  assert.equal(claimAt(2189n), 0n);
+  assert.equal(claimAt(2190n), PER_TRANCHE);
+  assert.equal(claimAt(2190n), 0n);
+  assert.equal(claimAt(87599n), 38n * PER_TRANCHE);
+  assert.equal(claimAt(87600n), PER_TRANCHE);
+  assert.equal(claimAt(87601n), 0n);
+  assert.equal(BigInt(claimed.size) * PER_TRANCHE, 10_000_000n * 10n ** 18n);
+});
