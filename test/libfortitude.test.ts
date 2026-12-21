@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   bytesToHex,
+  archiveCommD, archiveShardRoot,
   computeAccountCommitment,
   computeFip109CommitteeRoot,
   computeHandoverDigest,
@@ -1263,4 +1264,22 @@ test("FIP-106 reference replica identifier matches the pinned input vector", () 
   assert.equal(bytesToHex(referenceReplicaId(fill(1), 42n, fill(2), fill(3))),
     "f050b35daef7ee40858ab23c9524b8336e2e378fb5bc867f02d07bc59f5fc43a");
   assert.throws(() => referenceReplicaId(fill(1), -1n, fill(2), fill(3)));
+});
+
+test("FIP-108 padded archive placement agrees with Rust across sparse gaps", () => {
+  function piece(id: number, offset: number, bytes: Uint8Array) {
+    return { segment: new Uint8Array(32).fill(id), shard: 3, bytes, root: archiveShardRoot(bytes),
+             usefulLen: bytes.length, offset };
+  }
+  const a = piece(1, 128, Uint8Array.from({length: 255}, (_, i) => i));
+  const b = piece(2, 2**35-128, new Uint8Array(127).fill(255));
+  assert.equal(bytesToHex(archiveCommD([a,b])),
+    "a5904e708d6274b074028ae63ac18d69d8f59709c18a835b71a8870263ca410c");
+  for (const bad of [{offset: 513}, {offset: 384}, {offset: 2**35}, {usefulLen: 126},
+                     {root: a.root}, {segment: a.segment}, {shard: 10}, {offset: NaN}])
+    assert.throws(() => archiveCommD([a, {...b, ...bad}]));
+  assert.throws(() => archiveCommD([b,a]));
+  assert.throws(() => archiveCommD([]));
+  assert.equal(bytesToHex(archiveCommD([piece(1, 128, new Uint8Array(128))])),
+    "077e5fde35c50a9303a55009e3498a4ebedff39c42b710b730d8ec7ac7afa63e");
 });

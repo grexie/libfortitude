@@ -8,3 +8,4 @@ export * from "./porep.js";
 export * from "./shielded.js";
 export * from "./rpc.js";
 export * from "./webauthn-prf.js";
+export * from "./packing.js";
