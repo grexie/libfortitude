@@ -274,6 +274,10 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
   const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY);
   assert.equal(encodeShieldedAddress(decodedTreasury), GREXIE_TREASURY);
   assert.deepEqual(decodeShieldedAddress(JSON.stringify(decodedTreasury)), decodedTreasury);
+  const keys = {spend_pk: decodedTreasury.spend_pk, viewing_ek: decodedTreasury.viewing_ek};
+  assert.deepEqual(decodeShieldedAddress(JSON.stringify(keys)), decodedTreasury);
+  // @ts-expect-error Untyped callers must provide the display ID when encoding.
+  assert.throws(() => encodeShieldedAddress(keys), /display ID/);
   const wrong = {...decodedTreasury, display_id: "fort1wrong"};
   assert.throws(() => decodeShieldedAddress(JSON.stringify(wrong)), /display ID/);
   assert.throws(() => encodeShieldedAddress(wrong), /display ID/);

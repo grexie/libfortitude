@@ -342,6 +342,7 @@ function checkedAddress(spend: unknown, viewing: unknown, supplied?: unknown): S
 
 /** Encode the two public keys using unpadded base64url. */
 export function encodeShieldedAddress(addr: ShieldedPaymentAddress): string {
+  if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
   const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id);
   return "forts1:" + bytesToBase64Url(concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek)));
 }
