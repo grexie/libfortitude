@@ -350,3 +350,172 @@ export function verifyCertifiedArchiveRange(
 
   return { ok: true, manifestDigestHex: bytesToHex(manifest.manifestDigest) };
 }
+
+export interface TwoLevelCertifiedArchiveResponse {
+  manifestBody: Uint8Array;
+  registryAddress: Uint8Array;
+  /** Encoded `Account.commitment()` inputs matching `fort_state::Account::commitment()`. */
+  registryAccountNonce: bigint;
+  registryAccountBalance: bigint;
+  registryAccountCodeHash: Uint8Array | null;
+  registryAccountStorageRoot: Uint8Array;
+  manifestStorageKey: Uint8Array;
+  storageProof: SmtProofStep[];
+  accountProof: SmtProofStep[];
+  provider: Uint8Array;
+  shardIndex: number;
+  sectorOffset: bigint;
+  rangeOffset: number;
+  rangeLength: number;
+  requestedBytes: Uint8Array;
+  chunks: ArchiveChunkProof[];
+}
+
+function u64leLocal(n: bigint): Uint8Array {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, n, true);
+  return b;
+}
+
+function u128leLocal(n: bigint): Uint8Array {
+  const b = new Uint8Array(16);
+  let v = n;
+  for (let i = 0; i < 16; i++) {
+    b[i] = Number(v & 0xffn);
+    v >>= 8n;
+  }
+  return b;
+}
+
+export function computeAccountCommitment(
+  nonce: bigint,
+  balance: bigint,
+  codeHash: Uint8Array | null,
+  storageRoot: Uint8Array
+): Uint8Array {
+  const codePart = codeHash
+    ? concat(Uint8Array.of(1), codeHash)
+    : Uint8Array.of(0);
+  return sha3_256(concat(u64leLocal(nonce), u128leLocal(balance), codePart, storageRoot));
+}
+
+/**
+ * Non-circular 2-level fresh-client verifier (`FIP-108` + `FIP-113`, `[A11]`):
+ * Enforces `manifest.endHeight <= manifest.certifiedCheckpointHeight < certReg.height`,
+ * verifies `certReg` against pinned roster, checks unified `state_root`, verifies BOTH
+ * contract `storage_root` SMT inclusion AND `accounts_root` SMT inclusion, and validates
+ * placement (`352/672/992`) plus chunk Merkle proofs and exact range slice.
+ */
+export function verifyCertifiedArchiveRangeTwoLevel(
+  trustedRoster: string[],
+  expectedChainId: number,
+  expectedGenesisHash: Uint8Array,
+  minQuorum: number,
+  certReg: FinalityCertificateJson,
+  resp: TwoLevelCertifiedArchiveResponse
+): VerifyCertifiedArchiveResult {
+  if (!verifyFinalityCertificate(certReg, expectedChainId, trustedRoster, minQuorum)) {
+    return { ok: false, reason: "registry finality certificate failed roster/quorum/signature verification" };
+  }
+  const certStateRoot = Uint8Array.from(certReg.roots.state_root);
+  const certAccountsRoot = Uint8Array.from(certReg.roots.accounts_root);
+  const certNoteRoot = Uint8Array.from(certReg.roots.note_root);
+  const certNullifierRoot = Uint8Array.from(certReg.roots.nullifier_root);
+  if (!eqBytes(computeUnifiedStateRoot(certAccountsRoot, certNoteRoot, certNullifierRoot), certStateRoot)) {
+    return { ok: false, reason: "registry checkpoint roots fail unified state_root recomputation" };
+  }
+
+  let manifest: ParsedFip108Manifest;
+  try {
+    manifest = parseAndHashFip108Manifest(resp.manifestBody);
+  } catch (e) {
+    return { ok: false, reason: (e as Error).message };
+  }
+
+  if (manifest.chainId !== BigInt(expectedChainId)) {
+    return { ok: false, reason: `manifest chain_id ${manifest.chainId} != expected ${expectedChainId}` };
+  }
+  if (!eqBytes(manifest.genesisHash, expectedGenesisHash)) {
+    return { ok: false, reason: "manifest genesis_hash mismatch" };
+  }
+  if (
+    manifest.endHeight > manifest.certifiedCheckpointHeight ||
+    manifest.certifiedCheckpointHeight >= BigInt(certReg.height)
+  ) {
+    return { ok: false, reason: "manifest violates non-circular publication order (endHeight <= segCkpt < regHeight)" };
+  }
+
+  // Level 1: contract storage SMT -> registryAccountStorageRoot
+  if (
+    !verifySmtProof(
+      smtKeyHash(resp.manifestStorageKey),
+      smtValueHash(manifest.manifestDigest),
+      resp.storageProof,
+      resp.registryAccountStorageRoot
+    )
+  ) {
+    return { ok: false, reason: "manifest digest failed contract storage SMT proof" };
+  }
+
+  // Level 2: accounts SMT -> certReg.roots.accounts_root
+  const acctCommitment = computeAccountCommitment(
+    resp.registryAccountNonce,
+    resp.registryAccountBalance,
+    resp.registryAccountCodeHash,
+    resp.registryAccountStorageRoot
+  );
+  if (
+    !verifySmtProof(
+      smtKeyHash(resp.registryAddress),
+      acctCommitment,
+      resp.accountProof,
+      certAccountsRoot
+    )
+  ) {
+    return { ok: false, reason: "registry account failed accounts_root SMT proof" };
+  }
+
+  if (resp.shardIndex < 0 || resp.shardIndex >= manifest.n) {
+    return { ok: false, reason: `shardIndex ${resp.shardIndex} out of bounds (n=${manifest.n})` };
+  }
+  if (!eqBytes(manifest.providers[resp.shardIndex], resp.provider)) {
+    return { ok: false, reason: "provider does not match certified manifest assignment" };
+  }
+  if (manifest.offsets[resp.shardIndex] !== resp.sectorOffset) {
+    return { ok: false, reason: "sectorOffset does not match certified manifest placement" };
+  }
+  if (resp.rangeLength !== resp.requestedBytes.length || resp.rangeOffset < 0 || resp.rangeLength <= 0) {
+    return { ok: false, reason: "invalid byte range interval or length mismatch" };
+  }
+
+  const expectedShardRoot = manifest.shardRoots[resp.shardIndex];
+  const chunkSize = manifest.chunkBytes;
+  const firstChunk = Math.floor(resp.rangeOffset / chunkSize);
+  const lastChunk = Math.floor((resp.rangeOffset + resp.rangeLength - 1) / chunkSize);
+  const chunkMap = new Map<number, Uint8Array>();
+  for (const ch of resp.chunks) {
+    if (!verifyFip113ChunkProof(ch.chunkBytes, ch.steps, expectedShardRoot)) {
+      return { ok: false, reason: `chunk ${ch.chunkIndex} failed FIP-113 Merkle proof` };
+    }
+    chunkMap.set(ch.chunkIndex, ch.chunkBytes);
+  }
+
+  const assembled = new Uint8Array(resp.rangeLength);
+  let dst = 0;
+  for (let ci = firstChunk; ci <= lastChunk; ci++) {
+    const cBytes = chunkMap.get(ci);
+    if (!cBytes) {
+      return { ok: false, reason: `missing proof for required chunk ${ci}` };
+    }
+    const cStart = ci * chunkSize;
+    const sliceStart = Math.max(0, resp.rangeOffset - cStart);
+    const sliceEnd = Math.min(cBytes.length, resp.rangeOffset + resp.rangeLength - cStart);
+    assembled.set(cBytes.slice(sliceStart, sliceEnd), dst);
+    dst += sliceEnd - sliceStart;
+  }
+  if (dst !== resp.rangeLength || !eqBytes(assembled, resp.requestedBytes)) {
+    return { ok: false, reason: "reconstructed range bytes do not match returned requestedBytes" };
+  }
+
+  return { ok: true, manifestDigestHex: bytesToHex(manifest.manifestDigest) };
+}

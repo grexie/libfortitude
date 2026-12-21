@@ -2,16 +2,27 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bytesToHex,
+  computeAccountCommitment,
+  computeFip109CommitteeRoot,
+  computeHandoverDigest,
   computeUnifiedStateRoot,
   decodeFortAddress,
+  defaultGenesisHash,
+  deriveFip106Ids,
   encodeFortAddress,
+  Fip106SectorRegistry,
+  Fip109LightClient,
   hexToBytes,
+  maxChurnSeats,
   mlDsa65FromSeed,
+  porepHash,
+  selectCappedCommittee,
   signMlDsa65,
   smtKeyHash,
   smtLeafHash,
   smtValueHash,
   verifyCertifiedArchiveRange,
+  verifyCertifiedArchiveRangeTwoLevel,
   type FinalityCertificateJson,
   decodeI256Le,
   decodeShieldedAddress,
@@ -608,4 +619,418 @@ test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
   assert.equal(claimAt(87600n), PER_TRANCHE);
   assert.equal(claimAt(87601n), 0n);
   assert.equal(BigInt(claimed.size) * PER_TRANCHE, 10_000_000n * 10n ** 18n);
+});
+
+test("v0.4.5 FIP-106 sector registry state machine (A08)", () => {
+  const fill32 = (b: number) => new Uint8Array(32).fill(b);
+  const kp = mlDsa65FromSeed(fill32(0x41));
+  const chainId = 4080n;
+  const genesisHash = fill32(0x22);
+  const profile = fill32(0x33);
+  const regAnchor = fill32(0x44);
+  const regBeacon = fill32(0x55);
+  const assignmentId = fill32(0x66);
+  const zero32 = new Uint8Array(32);
+
+  const registry = new Fip106SectorRegistry();
+  registry.authorizeAssignment(assignmentId);
+
+  const mkRec = (over: Partial<Parameters<typeof deriveFip106Ids>[0]>) => ({
+    chainId,
+    genesisHash,
+    profile,
+    providerPubkey: kp.publicKey,
+    sectorNumber: 42n,
+    regEpoch: 7n,
+    regAnchor,
+    regBeacon,
+    kind: 0 as 0 | 1,
+    assignmentId: zero32,
+    commD: fill32(0x01),
+    commC: fill32(0x02),
+    commR: fill32(0x03),
+    replacesPcId: zero32,
+    precommitHeight: 100n,
+    minChallengeDelay: 10n,
+    proveWindow: 50n,
+    ...over,
+  });
+
+  const signProve = (pcId: Uint8Array, seed: Uint8Array, colDigest: Uint8Array) => {
+    const out = new Uint8Array(pcId.length + seed.length + colDigest.length);
+    out.set(pcId, 0);
+    out.set(seed, pcId.length);
+    out.set(colDigest, pcId.length + seed.length);
+    return signMlDsa65(kp.secretKey, porepHash("prove", out));
+  };
+
+  // Unauthorized AC assignment must be rejected
+  const badAc = mkRec({ kind: 1, assignmentId: fill32(0x99), commR: fill32(0xaa) });
+  const badAcIds = deriveFip106Ids(badAc);
+  assert.equal(registry.precommit(badAc, badAcIds.precommitId).ok, false);
+
+  // Sector 42 RC precommit + prove-commit with strict timing (h_prove > h_challenge)
+  const rec42 = mkRec({});
+  const ids42 = deriveFip106Ids(rec42);
+  assert.equal(registry.precommit(rec42, ids42.precommitId).ok, true);
+  const chalSeed = fill32(0xc1);
+  const colDigest = fill32(0xd1);
+  const sig42 = signProve(ids42.precommitId, chalSeed, colDigest);
+  // h_prove === h_challenge (110) must be rejected
+  assert.equal(
+    registry.proveCommit({
+      record: rec42,
+      challengeHeight: 110n,
+      proveHeight: 110n,
+      challengeSeed: chalSeed,
+      columnOpeningDigest: colDigest,
+      signature: sig42,
+    }).ok,
+    false
+  );
+  // Invalid signature must be rejected
+  const badSig = sig42.slice();
+  badSig[0] ^= 0x01;
+  assert.equal(
+    registry.proveCommit({
+      record: rec42,
+      challengeHeight: 110n,
+      proveHeight: 111n,
+      challengeSeed: chalSeed,
+      columnOpeningDigest: colDigest,
+      signature: badSig,
+    }).ok,
+    false
+  );
+  // Valid strict timing h_prove = 111 succeeds
+  const pc42Res = registry.proveCommit({
+    record: rec42,
+    challengeHeight: 110n,
+    proveHeight: 111n,
+    challengeSeed: chalSeed,
+    columnOpeningDigest: colDigest,
+    signature: sig42,
+  });
+  assert.equal(pc42Res.ok, true);
+  assert.equal(registry.creditedLineageCount(), 1);
+
+  // Sector 43 AC precommit expires; its comm_r_43 is permanently reserved
+  const rec43 = mkRec({
+    sectorNumber: 43n,
+    regEpoch: 8n,
+    kind: 1,
+    assignmentId,
+    commD: fill32(0x07),
+    commC: fill32(0x08),
+    commR: fill32(0x09),
+    replacesPcId: ids42.precommitId,
+    precommitHeight: 130n,
+  });
+  const ids43 = deriveFip106Ids(rec43);
+  assert.equal(registry.precommit(rec43, ids43.precommitId).ok, true);
+  const sig43 = signProve(ids43.precommitId, chalSeed, colDigest);
+  assert.equal(
+    registry.proveCommit({
+      record: rec43,
+      challengeHeight: 140n,
+      proveHeight: 191n, // past expiry 140+50=190
+      challengeSeed: chalSeed,
+      columnOpeningDigest: colDigest,
+      signature: sig43,
+    }).ok,
+    false
+  );
+
+  // Reusing expired comm_r_43 on sector 44 MUST fail permanent reservation
+  const rec44Reused = mkRec({
+    sectorNumber: 44n,
+    regEpoch: 9n,
+    kind: 1,
+    assignmentId,
+    commD: fill32(0x07),
+    commC: fill32(0x08),
+    commR: fill32(0x09), // reused!
+    replacesPcId: ids42.precommitId,
+    precommitHeight: 200n,
+  });
+  assert.equal(registry.precommit(rec44Reused, deriveFip106Ids(rec44Reused).precommitId).ok, false);
+
+  // Fresh sector 44 with distinct comm_r_44 succeeds and rejects stale pc_id_43
+  const rec44 = mkRec({
+    sectorNumber: 44n,
+    regEpoch: 9n,
+    kind: 1,
+    assignmentId,
+    commD: fill32(0x07),
+    commC: fill32(0x08),
+    commR: fill32(0x0b), // distinct!
+    replacesPcId: ids42.precommitId,
+    precommitHeight: 200n,
+  });
+  const ids44 = deriveFip106Ids(rec44);
+  assert.notEqual(bytesToHex(ids44.precommitId), bytesToHex(ids43.precommitId));
+  assert.equal(registry.precommit(rec44, ids43.precommitId).ok, false);
+  assert.equal(registry.precommit(rec44, ids44.precommitId).ok, true);
+  const sig44 = signProve(ids44.precommitId, chalSeed, colDigest);
+  const p44 = registry.proveCommit({
+    record: rec44,
+    challengeHeight: 210n,
+    proveHeight: 211n,
+    challengeSeed: chalSeed,
+    columnOpeningDigest: colDigest,
+    signature: sig44,
+  });
+  assert.equal(p44.ok, true);
+  assert.equal(registry.creditedLineageCount(), 1);
+  assert.equal(registry.isActive(bytesToHex(ids42.precommitId)), false);
+  assert.equal(registry.isActive(bytesToHex(ids44.precommitId)), true);
+});
+
+test("v0.4.5 FIP-108/113 two-level non-circular fresh-client verifier (A11)", async () => {
+  const { sha3_256, shake256 } = await import("@noble/hashes/sha3.js");
+  const utf8 = (s: string) => new TextEncoder().encode(s);
+  const concat = (...ps: Uint8Array[]) => {
+    const out = new Uint8Array(ps.reduce((a, p) => a + p.length, 0));
+    let o = 0;
+    for (const p of ps) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  const u16le = (n: number) => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, n, true); return b; };
+  const u32le = (n: number) => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, n, true); return b; };
+  const u64le = (n: bigint) => { const b = new Uint8Array(8); new DataView(b.buffer).setBigUint64(0, n, true); return b; };
+  const fill32 = (b: number) => new Uint8Array(32).fill(b);
+
+  const chainId = 4080n;
+  const genesis = defaultGenesisHash(4080);
+  const chunkBytes = 4096;
+  const merkleChunks = (data: Uint8Array) => {
+    const leaves: Uint8Array[] = [];
+    for (let i = 0; i < data.length; i += chunkBytes) {
+      leaves.push(sha3_256(concat(utf8("fort:fip113:lf:"), data.slice(i, i + chunkBytes))));
+    }
+    let lvl = leaves.slice();
+    while (lvl.length > 1) {
+      const next: Uint8Array[] = [];
+      for (let i = 0; i < lvl.length; i += 2) {
+        next.push(sha3_256(concat(utf8("fort:fip113:nd1:"), lvl[i], lvl[i + 1] ?? lvl[i])));
+      }
+      lvl = next;
+    }
+    return { root: lvl[0], leaves };
+  };
+  const buildProof = (leaves: Uint8Array[], idx: number) => {
+    let lvl = leaves.slice();
+    const steps: { isRightSibling: boolean; siblingHash: Uint8Array }[] = [];
+    let cur = idx;
+    while (lvl.length > 1) {
+      const isRight = (cur & 1) === 0;
+      const sib = isRight ? (lvl[cur + 1] ?? lvl[cur]) : lvl[cur - 1];
+      steps.push({ isRightSibling: isRight, siblingHash: sib });
+      const next: Uint8Array[] = [];
+      for (let i = 0; i < lvl.length; i += 2) {
+        next.push(sha3_256(concat(utf8("fort:fip113:nd1:"), lvl[i], lvl[i + 1] ?? lvl[i])));
+      }
+      lvl = next;
+      cur = Math.floor(cur / 2);
+    }
+    return steps;
+  };
+
+  const shards: Uint8Array[] = [];
+  const shardRoots: Uint8Array[] = [];
+  const providers: Uint8Array[] = [];
+  const offsets: Uint8Array[] = [];
+  for (let s = 0; s < 10; s++) {
+    const sh = shake256(concat(utf8("fort:v045:a11:shard:"), u32le(s)), { dkLen: 16384 });
+    shards.push(sh);
+    shardRoots.push(merkleChunks(sh).root);
+    providers.push(sha3_256(new Uint8Array([0x80, s])));
+    offsets.push(u64le(BigInt(s * 16384)));
+  }
+
+  const mkManifest = (endH: bigint, segCkptH: bigint) => concat(
+    u64le(chainId),
+    genesis,
+    u32le(1), u32le(1),
+    u64le(1n), u64le(endH),
+    sha3_256(utf8("first-1")),
+    sha3_256(utf8("last-5")),
+    sha3_256(utf8("state-5")),
+    sha3_256(utf8("accts-5")),
+    sha3_256(utf8("note-5")),
+    sha3_256(utf8("null-5")),
+    u64le(6n * 16384n), u64le(6n * 16384n),
+    u16le(6), u16le(10), u32le(chunkBytes),
+    u64le(segCkptH),
+    sha3_256(utf8("ckpt-5")),
+    sha3_256(utf8("seg-root-1-5")),
+    ...shardRoots, ...providers, ...offsets
+  );
+
+  const manifestBody = mkManifest(5n, 5n);
+  const manifestDigest = sha3_256(concat(utf8("fort:fip108:manifest:v2:"), manifestBody));
+  const regAddr = fill32(0x77);
+  const codeHash = fill32(0x55);
+  const storageKey = utf8("seg:1-5");
+  const storageRoot = smtLeafHash(smtKeyHash(storageKey), smtValueHash(manifestDigest));
+  const acctCommitment = computeAccountCommitment(0n, 0n, codeHash, storageRoot);
+  const accountsRoot = smtLeafHash(smtKeyHash(regAddr), acctCommitment);
+  const noteRoot = sha3_256(utf8("note-6"));
+  const nullRoot = sha3_256(utf8("null-6"));
+  const stateRoot = computeUnifiedStateRoot(accountsRoot, noteRoot, nullRoot);
+  const regBlkHash = sha3_256(utf8("blk-6"));
+  const snapManifest = sha3_256(utf8("snap-6"));
+
+  const mkSigner = (seedByte: number) => {
+    const kp = mlDsa65FromSeed(fill32(seedByte));
+    const tsMs = 1_797_810_000_000n;
+    const digest = sha3_256(concat(
+      utf8("fort:ckpt:v2:"), u64le(chainId), genesis, u32le(6), u64le(6n), u64le(tsMs),
+      regBlkHash, stateRoot, accountsRoot, noteRoot, nullRoot, snapManifest, kp.addressBytes
+    ));
+    return {
+      validator: kp.address,
+      att: {
+        chain_id: Number(chainId),
+        genesis_hash: Array.from(genesis),
+        protocol_version: 6,
+        height: 6,
+        timestamp_ms: Number(tsMs),
+        block_hash: Array.from(regBlkHash),
+        roots: {
+          state_root: Array.from(stateRoot),
+          accounts_root: Array.from(accountsRoot),
+          note_root: Array.from(noteRoot),
+          nullifier_root: Array.from(nullRoot),
+        },
+        manifest_hash: Array.from(snapManifest),
+        validator: kp.address,
+        sig_alg: "MlDsa65" as const,
+        pubkey: Array.from(kp.publicKey),
+        signature: Array.from(signMlDsa65(kp.secretKey, digest)),
+      },
+    };
+  };
+  const s0 = mkSigner(0x51), s1 = mkSigner(0x52), s2 = mkSigner(0x53);
+  const roster = [s0.validator, s1.validator, s2.validator];
+  const certReg: FinalityCertificateJson = {
+    chain_id: Number(chainId), genesis_hash: Array.from(genesis), height: 6,
+    block_hash: Array.from(regBlkHash),
+    roots: { state_root: Array.from(stateRoot), accounts_root: Array.from(accountsRoot), note_root: Array.from(noteRoot), nullifier_root: Array.from(nullRoot) },
+    manifest_hash: Array.from(snapManifest),
+    attestations: [s0.att, s1.att, s2.att],
+  };
+
+  const sh7Tree = merkleChunks(shards[7]);
+  const resp = {
+    manifestBody,
+    registryAddress: regAddr,
+    registryAccountNonce: 0n,
+    registryAccountBalance: 0n,
+    registryAccountCodeHash: codeHash,
+    registryAccountStorageRoot: storageRoot,
+    manifestStorageKey: storageKey,
+    storageProof: [],
+    accountProof: [],
+    provider: providers[7],
+    shardIndex: 7,
+    sectorOffset: BigInt(7 * 16384),
+    rangeOffset: 5000,
+    rangeLength: 4000,
+    requestedBytes: shards[7].slice(5000, 9000),
+    chunks: [
+      { chunkIndex: 1, chunkBytes: shards[7].slice(4096, 8192), steps: buildProof(sh7Tree.leaves, 1) },
+      { chunkIndex: 2, chunkBytes: shards[7].slice(8192, 12288), steps: buildProof(sh7Tree.leaves, 2) },
+    ],
+  };
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp).ok, true);
+  // Circular manifest (segCkptH === certReg.height = 6) MUST be rejected
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, manifestBody: mkManifest(5n, 6n) }).ok, false);
+  // Bad provider/shard/offset/bytes/storageRoot/accountCommitment all rejected
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, provider: providers[6] }).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, shardIndex: 8 }).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, sectorOffset: 1n }).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, registryAccountNonce: 1n }).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, registryAccountStorageRoot: fill32(0xff) }).ok, false);
+  const badBytes = shards[7].slice(5000, 9000);
+  badBytes[10] ^= 1;
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, requestedBytes: badBytes }).ok, false);
+});
+
+test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)", async () => {
+  const { sha3_256 } = await import("@noble/hashes/sha3.js");
+  const fill32 = (b: number) => new Uint8Array(32).fill(b);
+  const kps = Array.from({ length: 16 }, (_, i) => {
+    const kp = mlDsa65FromSeed(fill32(0x60 + i));
+    return { provider: kp.addressBytes, pubkey: kp.publicKey, secretKey: kp.secretKey };
+  });
+  const byProv = new Map(kps.map((k) => [bytesToHex(k.provider), k]));
+  const rawW = [5000n, 4000n, 1200n, 1200n, 1100n, 1100n, 1000n, 1000n, 900n, 900n, 800n, 800n];
+  const e1Cands = rawW.map((w, i) => ({ provider: kps[i].provider, pubkey: kps[i].pubkey, weight: w }));
+  const e1 = selectCappedCommittee(1n, e1Cands);
+  assert.equal(e1.seats.length, 12);
+  // 8 (epoch) + 8 (D) + 4 (count) + 12 * (32 + 8) = 500 bytes!
+  assert.equal(e1.body.length, 500);
+  assert.equal(bytesToHex(computeFip109CommitteeRoot(e1.body)), bytesToHex(e1.root));
+  for (const s of e1.seats) assert.ok(s.weight * 10n <= e1.denominator);
+  assert.equal(maxChurnSeats(12), 1);
+
+  const client = new Fip109LightClient(e1);
+  const stateRoot = sha3_256(new TextEncoder().encode("fort:v045:a13:state"));
+
+  // 2-seat churn (> max(1, floor(12/10)) = 1) MUST fail and freeze Epoch 1!
+  const e2BadChurn = selectCappedCommittee(2n, [
+    ...e1Cands.slice(0, 10),
+    { provider: kps[12].provider, pubkey: kps[12].pubkey, weight: 850n },
+    { provider: kps[13].provider, pubkey: kps[13].pubkey, weight: 850n },
+  ]);
+  const dBad = computeHandoverDigest(e1.root, e2BadChurn.root, e2BadChurn.denominator, 100n, stateRoot);
+  const sigsFull = e1.seats.slice(0, 9).map((s) => ({
+    provider: s.provider,
+    signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dBad),
+  }));
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2BadChurn, boundaryHeight: 100n, stateRoot, sigs: sigsFull }).ok, false);
+  assert.equal(client.isStalled(), true);
+  assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e1.root));
+
+  // < 10 seats MUST fail and freeze Epoch 1!
+  const e2Small = selectCappedCommittee(2n, e1Cands.slice(0, 9));
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2Small, boundaryHeight: 100n, stateRoot, sigs: sigsFull }).ok, false);
+
+  // Valid 1-seat churn (drop 11, admit 12)
+  const e2 = selectCappedCommittee(2n, [
+    ...e1Cands.slice(0, 11),
+    { provider: kps[12].provider, pubkey: kps[12].pubkey, weight: 850n },
+  ]);
+  assert.equal(e2.body.length, 500);
+  const dOk = computeHandoverDigest(e1.root, e2.root, e2.denominator, 100n, stateRoot);
+  // Stalled handover (<= 2/3 weight, 7 of 12) keeps Epoch 1 active
+  const sigs7 = e1.seats.slice(0, 7).map((s) => ({
+    provider: s.provider,
+    signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dOk),
+  }));
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs7 }).ok, false);
+  assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e1.root));
+
+  // > 2/3 weight (9 of 12) promotes Epoch 2 cleanly!
+  const sigs9 = e1.seats.slice(0, 9).map((s) => ({
+    provider: s.provider,
+    signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dOk),
+  }));
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs9 }).ok, true);
+  assert.equal(client.isStalled(), false);
+  assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e2.root));
+
+  // Subsequent distinct checkpoint under Epoch 2 with immutable D(e2)
+  const ckpt2 = sha3_256(new TextEncoder().encode("fort:v045:a13:ckpt-101"));
+  const rem10 = e2.seats.slice(2).map((s) => ({
+    provider: s.provider,
+    signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, ckpt2),
+  }));
+  assert.equal(client.verifyCheckpoint(ckpt2, rem10), true);
+  const rem7 = e2.seats.slice(5).map((s) => ({
+    provider: s.provider,
+    signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, ckpt2),
+  }));
+  assert.equal(client.verifyCheckpoint(ckpt2, rem7), false);
 });
