@@ -309,48 +309,58 @@ function base64UrlToBytes(str: string): Uint8Array {
   return out;
 }
 
-/** Encodes a `ShieldedPaymentAddress` into a compact copy-pasteable `forts1:...` string. */
-export function encodeShieldedAddress(addr: ShieldedPaymentAddress): string {
-  const spk = new Uint8Array(addr.spend_pk);
-  const ek = new Uint8Array(addr.viewing_ek);
-  if (spk.length !== 32 || ek.length !== 1184) {
-    throw new Error("invalid ShieldedPaymentAddress key lengths");
+// Reject coercions, mismatched identifiers and noncanonical key encodings
+// before accepting a public address from a wallet, file or custody service.
+function publicBytes(value: unknown, size: number): Uint8Array {
+  if (value instanceof Uint8Array && value.length === size) return new Uint8Array(value);
+  if (!Array.isArray(value) || value.length !== size) throw new Error("invalid payment key length");
+  for (const b of value) {
+    if (!Number.isInteger(b) || b < 0 || b > 255) throw new Error("invalid payment key byte");
   }
-  return `forts1:${bytesToBase64Url(concatBytes(spk, ek))}`;
+  return Uint8Array.from(value);
 }
 
-/** Decodes either a `forts1:...` string or JSON `{ spend_pk, viewing_ek }` into `ShieldedPaymentAddress`. */
+function checkedAddress(spend: unknown, viewing: unknown, supplied?: unknown): ShieldedPaymentAddress {
+  const spk = publicBytes(spend, 32);
+  const ek = publicBytes(viewing, 1184);
+  const lanes = new DataView(spk.buffer, spk.byteOffset, 32);
+  for (let offset = 0; offset < 32; offset += 8) {
+    if (lanes.getBigUint64(offset, true) >= 0xffffffff00000001n) {
+      throw new Error("noncanonical spend key");
+    }
+  }
+  // ML-KEM-768 encodes two coefficients in each three bytes, then 32 seed bytes.
+  for (let i = 0; i < 1152; i += 3) {
+    const a = ek[i] | ((ek[i + 1] & 15) << 8);
+    const b = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
+    if (a >= 3329 || b >= 3329) throw new Error("noncanonical viewing key");
+  }
+  const display_id = deriveFortAddress(concatBytes(spk, ek));
+  if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
+  return {display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek)};
+}
+
+/** Encode the two public keys using unpadded base64url. */
+export function encodeShieldedAddress(addr: ShieldedPaymentAddress): string {
+  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id);
+  return "forts1:" + bytesToBase64Url(concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek)));
+}
+
+/** Decode a canonical receiving address or validate a public JSON record. */
 export function decodeShieldedAddress(input: string): ShieldedPaymentAddress {
   const trimmed = input.trim();
   if (trimmed.startsWith("forts1:")) {
-    const raw = base64UrlToBytes(trimmed.slice("forts1:".length));
-    if (raw.length !== 32 + 1184) {
-      throw new Error("invalid forts1: shielded payment address length");
-    }
-    const spk = raw.slice(0, 32);
-    const ek = raw.slice(32);
-    return {
-      display_id: deriveFortAddress(concatBytes(spk, ek)),
-      spend_pk: Array.from(spk),
-      viewing_ek: Array.from(ek),
-    };
+    if (!/^forts1:[A-Za-z0-9_-]{1622}$/.test(trimmed)) throw new Error("invalid forts1: address");
+    const body = trimmed.slice(7);
+    const raw = base64UrlToBytes(body);
+    if (bytesToBase64Url(raw) !== body) throw new Error("noncanonical address encoding");
+    return checkedAddress(raw.slice(0, 32), raw.slice(32));
   }
   if (trimmed.startsWith("{")) {
-    const parsed = JSON.parse(trimmed);
-    const spk = new Uint8Array(parsed.spend_pk);
-    const ek = new Uint8Array(parsed.viewing_ek);
-    if (spk.length !== 32 || ek.length !== 1184) {
-      throw new Error("invalid JSON ShieldedPaymentAddress");
-    }
-    return {
-      display_id: parsed.display_id || deriveFortAddress(concatBytes(spk, ek)),
-      spend_pk: Array.from(spk),
-      viewing_ek: Array.from(ek),
-    };
+    const a = JSON.parse(trimmed);
+    return checkedAddress(a.spend_pk, a.viewing_ek, a.display_id);
   }
-  throw new Error(
-    "Expected a private Shielded Payment Address (forts1:...) — raw fort1... addresses are public"
-  );
+  throw new Error("Expected a shielded payment address (forts1:...)");
 }
 
 // ================================================================================================
