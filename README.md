@@ -41,3 +41,16 @@ Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the production self-c
 ## License
 
 MIT © 2026 Grexie
+
+### FIP-106 observation tests
+
+The sector registry simulates the lifecycle locally. Its signature checks and
+lineage count cannot grant network capacity. Explicitly register the reduced
+fixture with `registerProfile(hexToBytes(FIP106_OBSERVATION_PROFILE))`.
+Unregistered profiles and inconsistent snapshots are rejected. Restore only
+authenticated snapshots from trusted storage. Earlier experiments with other
+profile identifiers require a fresh isolated store.
+
+Run `npm run build` and `npm test`. To require the two-certificate archive
+regression, use the node's `FORT_EXPORT_R6_VECTORS_DIR` output as
+`FORT_R6_VECTORS_DIR` and set `FORT_REQUIRE_SEGMENT_CERT=1`.

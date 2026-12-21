@@ -16,6 +16,8 @@ import {
   encodePreCommitUnsignedBody,
   encodeProveCommitUnsignedBody,
   Fip106SectorRegistry,
+  referenceReplicaId,
+  FIP106_OBSERVATION_PROFILE,
   Fip109LightClient,
   hexToBytes,
   maxChurnSeats,
@@ -28,6 +30,7 @@ import {
   smtValueHash,
   verifyCertifiedArchiveRange,
   verifyCertifiedArchiveRangeTwoLevel,
+  verifyFinalityCertificate,
   type FinalityCertificateJson,
   decodeI256Le,
   decodeShieldedAddress,
@@ -631,13 +634,15 @@ test("v0.4.5 FIP-106 sector registry state machine (A08)", () => {
   const kp = mlDsa65FromSeed(fill32(0x41));
   const chainId = 4080n;
   const genesisHash = fill32(0x22);
-  const profile = fill32(0x33);
+  const profile = hexToBytes(FIP106_OBSERVATION_PROFILE);
   const regAnchor = fill32(0x44);
   const regBeacon = fill32(0x55);
   const assignmentId = fill32(0x66);
   const zero32 = new Uint8Array(32);
 
   const registry = new Fip106SectorRegistry();
+  assert.throws(() => registry.registerProfile(fill32(0x33)));
+  registry.registerProfile(profile);
   registry.authorizeAssignment(assignmentId);
 
   const mkRec = (over: Partial<Parameters<typeof deriveFip106Ids>[0]>) => ({
@@ -677,7 +682,13 @@ test("v0.4.5 FIP-106 sector registry state machine (A08)", () => {
   // Sector 42 RC precommit + prove-commit with strict timing (h_prove > h_challenge)
   const rec42 = mkRec({});
   const ids42 = deriveFip106Ids(rec42);
+  assert.equal(new Fip106SectorRegistry().precommit(rec42, ids42.precommitId).ok, false);
+  assert.equal(registry.precommit({...rec42, minChallengeDelay: 0n}, ids42.precommitId).ok, false);
+  assert.equal(registry.precommit({...rec42, precommitHeight: (1n<<64n)-1n}, ids42.precommitId).ok, false);
   assert.equal(registry.precommit(rec42, ids42.precommitId).ok, true);
+  const broken = JSON.parse(registry.exportStateJson());
+  broken.reservedCommR = [];
+  assert.throws(() => Fip106SectorRegistry.fromStateJson(JSON.stringify(broken)));
   const chalSeed = fill32(0xc1);
   const colDigest = fill32(0xd1);
   const sig42 = signProve(ids42.precommitId, chalSeed, colDigest);
@@ -1060,7 +1071,7 @@ test("v0.4.6 R6 [A08] Fip106SectorRegistry durable JSON round-trip, envelope cod
   if (!vecDir) {
     // Still test durable exportStateJson/fromStateJson & <= 1 pending replacement standalone!
     const kp = mlDsa65FromSeed(new Uint8Array(32).fill(0x5a));
-    const profile = new Uint8Array(32).fill(0x33);
+    const profile = hexToBytes(FIP106_OBSERVATION_PROFILE);
     const asgn = new Uint8Array(32).fill(0x66);
     const zero = new Uint8Array(32);
     const reg = new Fip106SectorRegistry();
@@ -1126,6 +1137,10 @@ test("v0.4.6 R6 [A08] Fip106SectorRegistry durable JSON round-trip, envelope cod
   };
   const ids42 = deriveFip106Ids(r42);
   assert.equal(bytesToHex(ids42.provider), raw.provider_id_hex);
+  if (s42.reference_replica_id_hex) {
+    assert.equal(bytesToHex(referenceReplicaId(ids42.provider, r42.sectorNumber, ids42.ticket, r42.commD)),
+      s42.reference_replica_id_hex);
+  }
   assert.equal(bytesToHex(ids42.ticket), s42.ticket_hex);
   assert.equal(bytesToHex(ids42.precommitId), s42.pc_id_hex);
 
@@ -1187,9 +1202,24 @@ test("v0.4.6 R6 [A08] Fip106SectorRegistry durable JSON round-trip, envelope cod
 test("v0.4.6 R6 [A11] verifies exact Rust-produced replayable ArchiveRegistry.for block-6 proof", () => {
   const vecDir = process.env.FORT_R6_VECTORS_DIR;
   if (!vecDir) {
+    assert.notEqual(process.env.FORT_REQUIRE_SEGMENT_CERT, "1", "Rust vector directory required");
     return;
   }
   const raw = JSON.parse(fs.readFileSync(path.join(vecDir, "a11-replayable.json"), "utf8"));
+  if (raw.cert_seg5) {
+    assert(verifyFinalityCertificate(raw.cert_seg5, raw.chain_id, raw.roster, raw.min_quorum));
+    assert.equal(raw.cert_seg5.height, 5);
+    assert.equal(raw.cert_reg6.height, 6);
+    assert.equal(raw.range_length, 2500);
+    assert.equal(raw.chunks.length, 2);
+    const manifest = Buffer.from(raw.manifest_body_hex, "hex");
+    for (const start of [96, 288])
+      assert.deepEqual(manifest.subarray(start, start + 32), Buffer.from(raw.cert_seg5.block_hash));
+    for (const [i, name] of ["state_root", "accounts_root", "note_root", "nullifier_root"].entries())
+      assert.deepEqual(manifest.subarray(128 + 32*i, 160 + 32*i), Buffer.from(raw.cert_seg5.roots[name]));
+  } else if (process.env.FORT_REQUIRE_SEGMENT_CERT === "1") {
+    assert.fail("expected the earlier segment certificate");
+  }
   const parseSteps = (arr: Array<{ is_right: boolean; sibling_hex: string }>) =>
     arr.map((s) => ({ isRightSibling: s.is_right, siblingHash: hexToBytes(s.sibling_hex) }));
 
@@ -1226,4 +1256,11 @@ test("v0.4.6 R6 [A11] verifies exact Rust-produced replayable ArchiveRegistry.fo
   );
   assert.equal(res.ok, true, `TS verifier rejected Rust A11 replayable proof: ${res.reason}`);
   assert.equal(res.manifestDigestHex, raw.expected_manifest_digest_hex);
+});
+
+test("FIP-106 reference replica identifier matches the pinned input vector", () => {
+  const fill = (n: number) => new Uint8Array(32).fill(n);
+  assert.equal(bytesToHex(referenceReplicaId(fill(1), 42n, fill(2), fill(3))),
+    "f050b35daef7ee40858ab23c9524b8336e2e378fb5bc867f02d07bc59f5fc43a");
+  assert.throws(() => referenceReplicaId(fill(1), -1n, fill(2), fill(3)));
 });
