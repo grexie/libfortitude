@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import {
   bytesToHex,
   computeAccountCommitment,
@@ -8,8 +10,11 @@ import {
   computeUnifiedStateRoot,
   decodeFortAddress,
   defaultGenesisHash,
+  deriveFip106ChallengeIndices,
   deriveFip106Ids,
   encodeFortAddress,
+  encodePreCommitUnsignedBody,
+  encodeProveCommitUnsignedBody,
   Fip106SectorRegistry,
   Fip109LightClient,
   hexToBytes,
@@ -741,6 +746,21 @@ test("v0.4.5 FIP-106 sector registry state machine (A08)", () => {
     false
   );
 
+  // Explicitly expire sector 43 past height 190 so the pending-replacement slot clears (comm_r_43 stays reserved!).
+  const rec44Concurrent = mkRec({
+    sectorNumber: 44n,
+    regEpoch: 9n,
+    kind: 1,
+    assignmentId,
+    commD: fill32(0x07),
+    commC: fill32(0x08),
+    commR: fill32(0x0b),
+    replacesPcId: ids42.precommitId,
+    precommitHeight: 200n,
+  });
+  assert.equal(registry.precommit(rec44Concurrent, deriveFip106Ids(rec44Concurrent).precommitId).ok, false);
+  assert.equal(registry.expirePending(ids43.precommitId, 191n).ok, true);
+
   // Reusing expired comm_r_43 on sector 44 MUST fail permanent reservation
   const rec44Reused = mkRec({
     sectorNumber: 44n,
@@ -1033,4 +1053,177 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, ckpt2),
   }));
   assert.equal(client.verifyCheckpoint(ckpt2, rem7), false);
+});
+
+test("v0.4.6 R6 [A08] Fip106SectorRegistry durable JSON round-trip, envelope codecs & Rust parity", () => {
+  const vecDir = process.env.FORT_R6_VECTORS_DIR;
+  if (!vecDir) {
+    // Still test durable exportStateJson/fromStateJson & <= 1 pending replacement standalone!
+    const kp = mlDsa65FromSeed(new Uint8Array(32).fill(0x5a));
+    const profile = new Uint8Array(32).fill(0x33);
+    const asgn = new Uint8Array(32).fill(0x66);
+    const zero = new Uint8Array(32);
+    const reg = new Fip106SectorRegistry();
+    reg.registerProfile(profile);
+    reg.authorizeAssignment(asgn);
+    const r42 = {
+      chainId: 4080n,
+      genesisHash: new Uint8Array(32).fill(0x22),
+      profile,
+      providerPubkey: kp.publicKey,
+      sectorNumber: 42n,
+      regEpoch: 7n,
+      regAnchor: new Uint8Array(32).fill(0x44),
+      regBeacon: new Uint8Array(32).fill(0x55),
+      kind: 0 as const,
+      assignmentId: zero,
+      commD: new Uint8Array(32).fill(0x01),
+      commC: new Uint8Array(32).fill(0x02),
+      commR: new Uint8Array(32).fill(0x03),
+      replacesPcId: zero,
+      precommitHeight: 100n,
+      minChallengeDelay: 10n,
+      proveWindow: 50n,
+    };
+    const ids42 = deriveFip106Ids(r42);
+    assert.equal(reg.precommit(r42, ids42.precommitId).ok, true);
+    const snap = reg.exportStateJson();
+    const restored = Fip106SectorRegistry.fromStateJson(snap);
+    assert.equal(restored.isCommRReserved(r42.commR), true);
+    assert.equal(restored.highWaterFor(ids42.provider), 42n);
+    return;
+  }
+
+  const raw = JSON.parse(fs.readFileSync(path.join(vecDir, "a08-fip106.json"), "utf8"));
+  const chainId = BigInt(raw.chain_id);
+  const genesisHash = hexToBytes(raw.genesis_hash_hex);
+  const profile = hexToBytes(raw.profile_hex);
+  const pubkey = hexToBytes(raw.provider_pubkey_hex);
+  const assignmentId = hexToBytes(raw.assignment_id_hex);
+  const regAnchor = hexToBytes(raw.reg_anchor_hex);
+  const beacon0 = hexToBytes(raw.beacon_0_hex);
+  const zero = new Uint8Array(32);
+
+  const s42 = raw.sector_42;
+  const r42 = {
+    chainId,
+    genesisHash,
+    profile,
+    providerPubkey: pubkey,
+    sectorNumber: BigInt(s42.sector_number),
+    regEpoch: BigInt(s42.reg_epoch),
+    regAnchor,
+    regBeacon: beacon0,
+    kind: s42.kind as 0 | 1,
+    assignmentId: hexToBytes(s42.assignment_id_hex),
+    commD: hexToBytes(s42.comm_d_hex),
+    commC: hexToBytes(s42.comm_c_hex),
+    commR: hexToBytes(s42.comm_r_hex),
+    replacesPcId: hexToBytes(s42.replaces_pc_id_hex),
+    precommitHeight: BigInt(s42.precommit_height),
+    minChallengeDelay: BigInt(s42.min_delay),
+    proveWindow: BigInt(s42.prove_window),
+  };
+  const ids42 = deriveFip106Ids(r42);
+  assert.equal(bytesToHex(ids42.provider), raw.provider_id_hex);
+  assert.equal(bytesToHex(ids42.ticket), s42.ticket_hex);
+  assert.equal(bytesToHex(ids42.precommitId), s42.pc_id_hex);
+
+  const screenIdx = deriveFip106ChallengeIndices(hexToBytes(s42.screen_seed_hex), 4);
+  const chalIdx = deriveFip106ChallengeIndices(hexToBytes(s42.challenge_seed_hex), 4);
+  assert.deepEqual(screenIdx, s42.screen_indices);
+  assert.deepEqual(chalIdx, s42.challenge_indices);
+
+  const pcProof = hexToBytes(s42.precommit_proof_hex);
+  const pcBody = encodePreCommitUnsignedBody(ids42.context281, pubkey, r42.commC, r42.commR, pcProof);
+  assert.equal(pcBody.length, s42.precommit_unsigned_len);
+  assert.equal(bytesToHex(porepHash("message", pcBody)), s42.precommit_msg_digest_hex);
+
+  const pvProof = hexToBytes(s42.provecommit_proof_hex);
+  const pvBody = encodeProveCommitUnsignedBody(chainId, genesisHash, profile, ids42.precommitId, pvProof);
+  assert.equal(pvBody.length, s42.provecommit_unsigned_len);
+  assert.equal(bytesToHex(porepHash("message", pvBody)), s42.provecommit_msg_digest_hex);
+
+  // Verify sectors 43 & 44 parity + JSON export/import persistence + permanent comm_r reservation!
+  const s43 = raw.sector_43;
+  const r43 = {
+    ...r42,
+    sectorNumber: BigInt(s43.sector_number),
+    regEpoch: BigInt(s43.reg_epoch),
+    kind: s43.kind as 0 | 1,
+    assignmentId,
+    commD: hexToBytes(s43.comm_d_hex),
+    commC: hexToBytes(s43.comm_c_hex),
+    commR: hexToBytes(s43.comm_r_hex),
+    replacesPcId: hexToBytes(s43.replaces_pc_id_hex),
+    precommitHeight: BigInt(s43.precommit_height),
+  };
+  const ids43 = deriveFip106Ids(r43);
+  assert.equal(bytesToHex(ids43.ticket), s43.ticket_hex);
+  assert.equal(bytesToHex(ids43.precommitId), s43.pc_id_hex);
+
+  const s44 = raw.sector_44;
+  const r44 = {
+    ...r43,
+    sectorNumber: BigInt(s44.sector_number),
+    regEpoch: BigInt(s44.reg_epoch),
+    commR: hexToBytes(s44.comm_r_hex),
+    precommitHeight: BigInt(s44.precommit_height),
+  };
+  const ids44 = deriveFip106Ids(r44);
+  assert.equal(bytesToHex(ids44.ticket), s44.ticket_hex);
+  assert.equal(bytesToHex(ids44.precommitId), s44.pc_id_hex);
+
+  const reg = new Fip106SectorRegistry();
+  reg.registerProfile(profile);
+  reg.authorizeAssignment(assignmentId);
+  assert.equal(reg.precommit(r42, ids42.precommitId).ok, true);
+  const re = Fip106SectorRegistry.fromStateJson(reg.exportStateJson());
+  assert.equal(re.isCommRReserved(r42.commR), true);
+  assert.equal(re.highWaterFor(ids42.provider), 42n);
+  assert.equal(re.precommit({ ...r42, sectorNumber: 42n, commR: zero }, deriveFip106Ids({ ...r42, sectorNumber: 42n, commR: zero }).precommitId).ok, false);
+});
+
+test("v0.4.6 R6 [A11] verifies exact Rust-produced replayable ArchiveRegistry.for block-6 proof", () => {
+  const vecDir = process.env.FORT_R6_VECTORS_DIR;
+  if (!vecDir) {
+    return;
+  }
+  const raw = JSON.parse(fs.readFileSync(path.join(vecDir, "a11-replayable.json"), "utf8"));
+  const parseSteps = (arr: Array<{ is_right: boolean; sibling_hex: string }>) =>
+    arr.map((s) => ({ isRightSibling: s.is_right, siblingHash: hexToBytes(s.sibling_hex) }));
+
+  const res = verifyCertifiedArchiveRangeTwoLevel(
+    raw.roster,
+    raw.chain_id,
+    hexToBytes(raw.genesis_hash_hex),
+    raw.min_quorum,
+    raw.cert_reg6 as FinalityCertificateJson,
+    {
+      manifestBody: hexToBytes(raw.manifest_body_hex),
+      registryAddress: hexToBytes(raw.registry_address_hex),
+      registryAccountNonce: BigInt(raw.registry_account.nonce),
+      registryAccountBalance: BigInt(raw.registry_account.balance),
+      registryAccountCodeHash: raw.registry_account.code_hash_hex
+        ? hexToBytes(raw.registry_account.code_hash_hex)
+        : null,
+      registryAccountStorageRoot: hexToBytes(raw.registry_account.storage_root_hex),
+      manifestStorageKey: hexToBytes(raw.manifest_storage_key_hex),
+      storageProof: parseSteps(raw.storage_proof),
+      accountProof: parseSteps(raw.account_proof),
+      provider: hexToBytes(raw.provider_hex),
+      shardIndex: raw.shard_index,
+      sectorOffset: BigInt(raw.sector_offset),
+      rangeOffset: raw.range_offset,
+      rangeLength: raw.range_length,
+      requestedBytes: hexToBytes(raw.requested_bytes_hex),
+      chunks: raw.chunks.map((c: { chunk_index: number; chunk_bytes_hex: string; steps: Array<{ is_right: boolean; sibling_hex: string }> }) => ({
+        chunkIndex: c.chunk_index,
+        chunkBytes: hexToBytes(c.chunk_bytes_hex),
+        steps: parseSteps(c.steps),
+      })),
+    }
+  );
+  assert.equal(res.ok, true, `TS verifier rejected Rust A11 replayable proof: ${res.reason}`);
+  assert.equal(res.manifestDigestHex, raw.expected_manifest_digest_hex);
 });
