@@ -1,0 +1,34 @@
+import { bytesToHex, sha3256 } from "./crypto.js";
+import { decodeShieldedAddress, encodeShieldedAddress } from "./shielded.js";
+import type { ShieldedPaymentAddress } from "./webauthn-prf.js";
+import manifest from "./FIP-101-treasuries.json" with { type: "json" };
+
+// Check the public manifest against independent pins, including equal-cap pools.
+const pins = {
+  grexie_treasury: [10_000_000, "715998e8ebe624aaecad8b9b139284ec7d588246fc2d8f9ec6261ff68f550f52"],
+  ecosystem_grants: [15_000_000, "acad103abde6a10e6875d808b9e59f701e2e0306d0ccfbd3ad4d544363fd36ac"],
+  community_adoption: [10_000_000, "0a8012098db56f39ce362f207a81aaa5fb6315c4c098b386b8d994073c88fbdf"],
+  security_research: [5_000_000, "ea1fa26f0ccddecad2f9795cc7269459e11ad412e96f85c31d2f9c60e5b94647"],
+} as const satisfies Record<keyof typeof manifest, readonly [number, string]>;
+
+export type MainnetTreasury = keyof typeof pins;
+
+/** FIP-101 draft mainnet recipient. This does not authorize a release or select a network. */
+export function mainnetTreasuryRecipient(role: MainnetTreasury): ShieldedPaymentAddress {
+  if (typeof role !== "string" || !Object.hasOwn(pins, role)) {
+    throw new Error("unknown FIP-101 treasury");
+  }
+  const [cap, digest] = pins[role];
+  const record = manifest[role];
+  if (record.allocation_fort !== cap || record.address_sha3_256 !== digest ||
+      bytesToHex(sha3256(new TextEncoder().encode(record.address))) !== digest) {
+    throw new Error("wrong FIP-101 recipient or cap");
+  }
+  const recipient = decodeShieldedAddress(record.address);
+  if (encodeShieldedAddress(recipient) !== record.address ||
+      recipient.display_id !== record.display_id ||
+      bytesToHex(Uint8Array.from(recipient.spend_pk)) !== record.spend_pk) {
+    throw new Error("inconsistent FIP-101 public keys");
+  }
+  return recipient;
+}

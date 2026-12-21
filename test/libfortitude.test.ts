@@ -50,6 +50,8 @@ import {
   FRC20_INTERFACE_ID,
   frc20BalanceStorageKeyHex,
   getWalletShieldedAddress,
+  mainnetTreasuryRecipient,
+  type MainnetTreasury,
   getWalletShieldedContractTag,
   hashPublicTxBody,
   i256le,
@@ -265,12 +267,37 @@ test("v0.4.0 P1/06: explicit expectedChainId (4080), txHash matching, and out_of
   assert.equal(wrongHash.status, "tx_hash_mismatch");
 });
 
+test("[A14] draft mainnet treasury roles map to distinct complete shielded recipients", () => {
+  const expected: Record<MainnetTreasury, string> = {
+    grexie_treasury: "fort196v4fpv0k39ghydkq6snxhvu8tnwsqr43zufke2a6afrh5s3kn4s43ahq2",
+    ecosystem_grants: "fort1sn4sgsrlzsxfd54af7awhwvtul7gluytlsmwftvf8x3nrtspqukqr5rxtm",
+    community_adoption: "fort187q7r4sdyg60qe9d37g0y80z660lalzpsuxdmktxwmp2fxq8swdq787nsk",
+    security_research: "fort1jkv9c2858c959m3rmf9gplsqdywuv062sd32hrjjp974cd9m8uds3xlds9",
+  };
+  const spends = new Set<string>();
+  const views = new Set<string>();
+  for (const role of Object.keys(expected) as MainnetTreasury[]) {
+    const recipient = mainnetTreasuryRecipient(role);
+    assert.equal(recipient.display_id, expected[role]);
+    const text = encodeShieldedAddress(recipient);
+    assert.match(text, /^forts1:[A-Za-z0-9_-]{1622}$/);
+    assert.deepEqual(decodeShieldedAddress(text), recipient);
+    spends.add(bytesToHex(Uint8Array.from(recipient.spend_pk)));
+    views.add(bytesToHex(Uint8Array.from(recipient.viewing_ek)));
+    recipient.spend_pk.fill(0);
+    assert.equal(encodeShieldedAddress(mainnetTreasuryRecipient(role)), text);
+  }
+  assert.equal(spends.size, 4);
+  assert.equal(views.size, 4);
+  for (const unknown of ["validator_rewards", "__proto__", "constructor", ["grexie_treasury"]]) {
+    assert.throws(() => mainnetTreasuryRecipient(unknown as MainnetTreasury), /unknown FIP-101/);
+  }
+});
+
 test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & decodeShieldedAddress + V5 wallet release check", async () => {
   await initFortZk();
 
-  // [A14] Exact pinned Grexie treasury address (unchanged beneficiary!)
-  const GREXIE_TREASURY =
-    "forts1:VTJfjustLlL3bXSt4xspo3GUqYyR8e5M-pRNHt-BK_tqq3y-HMs2SmmMAAa_F4AOK6Md4ndj1bajhUPlKzl4UBbP1i3oIV2ezBuqUn6Lq36jO2TOSx8ANAX0A4imlGbY214h646VxxOmU0ixfMhooC0wqH9LQqmQ1TIoeGnB-z0AGYdEKqBZQ4wOnDJ6YkhvlGRuGSP8RoTRoJKoEpvLqSKQeoHe2a9Bi0jWzDgFXFgL0gpfpQ8KymmvM6pCbFLcjGFPRGOk7COP5cr2EFI8q01RBcWZwyEr4ravqoLvILUfMDMkEWjyGQ-V6pLqiBTIImcAsFRts8bfcQszYY9MYlYgwMWXGV7X0rIRSclvFs7Kax3GZgh3R34rmEG2yylH_CJ36Me6LDTGKLid6B__CJid2jt4FqgymYfk4IzpdVS8aFLoU4kfiU9o_LQj4TAlAY8C7KLHQpJ4xpWx3BtRrHcYizD3e07sCFqg9mTyKXDzFhs_GBP-Gq56lsBTk0VRaGEhyY49XBHHEpvXDMriyWMMVRRHu49VhGY20hqsIsk00QvcIFwOOnwXfLJnZ2GGCWh4xx2CZgTnN3lIq0MbEMaUS32ew2nThqoxtZvcyleZC2hY1FcJqgBOlw6rZqF3C7XcdMUrLDXmKb3rYcajiiAbVrL-0Y3zCH8sjCZLeVDutwDMQG3VvHULsG72KT3_TFdU2CstpY2OCaQifLUWaoQuWDQ57BLJ1UYvWYE-u8knkK6Sk7Z3Bccyt8MTm3WhAUFlNGiGdZIE5KDsGGOCt5ubR2vg6Zuc8yBy5c9S9mSScT5Go8BFhFwje1fU0DMgWlf61hrVI4RmuaV5CDU0RF8XWpA7uC_RSnUN80fCtaqw_B-7NTTwJwN63LgE5kTlc7ib1oGRNk4hwiyBESYtZYJNMIDgZc8J-0LpMjMVFajGJGx_e2f9ViGOZcLYozlHqq3PtXX4yWWskE2atoATplAu07fgZzdHuIYdV6ABe5qIw29coIaqBU9eJkdvS8nbkqgWizowWyeW8jnoV4StdwUA5cHnE5FES55WNjlcokbFcUwZRX81Q6BCImQ-I5NPklFpnJ4n3BLP1Bf9KzBe8MgjS4ZtGFFdPJhGZR0odRm1SmBhBJYcWL-wpGKLZhFWm7TbRswzGc64TI30ezf_YxylY8_LF7jBtqOVt1N2CmZcE7T4HGEZ6jhDdan54ERB9KmUAc3HNzvjhUB7AGoOKrNEtjIBGiKKJyFxbM39sLAR-a0ZASp_Cjv23L2LcRrW6kVDkCidIUg5NyvqphQsOirNKR7zVm7H3EL0AnfLO0fjQhdoGD0asbMyLBzKiRlBYX69qz30PFD2i22LognuNLVpRq8Oowb7ipvqZDBvUAk6klkFpS5Bw3gIm0UF0Qt1uQHPFkcSgAuMW8_6Zxn6qXp3HLwVIsj4I48ctc6ZeqCUt3ZSBpz68xcbJnpTIacpwpkaMgpoIgaduy3IzHZ8ZkpCgAb0GkZcJY6_SITnJBBVzHI0940fARdGGC5me8hj48rHyovo6mGekhQBQXQxah8oWbma170rTD8HDDrM-yIP4X1w2HppC_cllcX7_hNzT0HFrDGwUi76pisGOJOs-w";
+  const GREXIE_TREASURY = encodeShieldedAddress(mainnetTreasuryRecipient("grexie_treasury"));
   const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY);
   assert.equal(encodeShieldedAddress(decodedTreasury), GREXIE_TREASURY);
   assert.deepEqual(decodeShieldedAddress(JSON.stringify(decodedTreasury)), decodedTreasury);
@@ -290,11 +317,11 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
   assert.throws(() => encodeShieldedAddress({...decodedTreasury, spend_pk: Array(32).fill(255)}));
   assert.equal(
     decodedTreasury.display_id,
-    "fort1tp35kst9k8qc8qd3hguqyjxzgxlcccrrl2aa8n9dngg4src66aksvdph3m"
+    "fort196v4fpv0k39ghydkq6snxhvu8tnwsqr43zufke2a6afrh5s3kn4s43ahq2"
   );
   assert.equal(
     bytesToHex(new Uint8Array(decodedTreasury.spend_pk)),
-    "55325f8eeb2d2e52f76d74ade31b29a37194a98c91f1ee4cfa944d1edf812bfb"
+    "595e028a024eea7228201f0e1cb7b47d42581feabbfc228735847ac518364136"
   );
 
   // WebAuthnPrfWallet.shieldedPaymentAddress MUST derive the exact same display_id as decodeShieldedAddress & Rust!
