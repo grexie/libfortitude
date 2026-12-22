@@ -81,3 +81,17 @@ test("Gist verification uses separate explicit requests for both assets",async t
     assert.deepEqual(sent.pop(),proof);
   }
 });
+
+test("verified faucet preserves both rolling limits without Number conversion", async t => {
+  const rpc = new FortitudeRpcClient("https://rpc.invalid");
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://rpc.invalid/faucet/info");
+    return Response.json({ enabled: true, verification: "github-gist-v1",
+      fort_drip_amount: "500000000000000000", frc20_drip_amount: "10000000000000000000",
+      github_account_cooldown_seconds: 86400 });
+  });
+  const info = await rpc.getFaucetInfo();
+  assert.equal(info.fort_drip_amount, "500000000000000000");
+  assert.equal(info.frc20_drip_amount, "10000000000000000000");
+  assert.equal(info.github_account_cooldown_seconds, 86400);
+});
