@@ -35,7 +35,7 @@ const target = {
 const {code, claim_token} = await rpc.requestFaucetCode(target);
 // Only the public code goes into the gist. Keep claim_token in memory.
 const gist_url = window.prompt(
-  "Create a public GitHub gist with only fortitude.txt containing " +
+  "Create a public GitHub gist with one file (fortitude.txt or gistfile1.txt) containing " +
   code + " and paste the gist URL here within ten minutes."
 );
 if (gist_url) await rpc.requestFaucet({...target, claim_token, gist_url});
