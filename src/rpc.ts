@@ -49,6 +49,8 @@ export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
 ];
 
 export interface NodeStatus {
+  /** Lowercase 32-byte hex. Older servers omit it. Check against a trusted pin. */
+  genesis_hash?: string;
   version?: string;
   chain_id: number;
   protocol_version?: number;
