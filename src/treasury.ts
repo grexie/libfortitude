@@ -32,3 +32,22 @@ export function mainnetTreasuryRecipient(role: MainnetTreasury): ShieldedPayment
   }
   return recipient;
 }
+
+export const VESTING_TERM_MS = 315_360_000_000n;
+const MAX_U64 = (1n << 64n) - 1n;
+
+/** FIP-101 cumulative entitlement and claimable amount, in 18-decimal base units. */
+export function treasuryVesting(role: MainnetTreasury, genesisMs: bigint, blockMs: bigint, released = 0n) {
+  if (typeof role !== "string" || !Object.hasOwn(pins, role)) throw new Error("unknown treasury");
+  if (typeof genesisMs !== "bigint" || typeof blockMs !== "bigint" || genesisMs < 0n ||
+      genesisMs > MAX_U64 - VESTING_TERM_MS || blockMs < 0n || blockMs > MAX_U64) {
+    throw new Error("invalid chain timestamp");
+  }
+  const cap = BigInt(pins[role][0]) * 10n ** 18n;
+  const initial = cap / 10n;
+  const elapsed = blockMs - genesisMs;
+  const vested = elapsed < 0n ? 0n : elapsed >= VESTING_TERM_MS ? cap :
+    initial + (cap - initial) * elapsed / VESTING_TERM_MS;
+  if (typeof released !== "bigint" || released < 0n || released > vested) throw new Error("invalid release counter");
+  return {cap, vested, claimable: vested - released, locked: cap - vested};
+}
