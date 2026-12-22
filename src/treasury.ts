@@ -51,3 +51,25 @@ export function treasuryVesting(role: MainnetTreasury, genesisMs: bigint, blockM
   if (typeof released !== "bigint" || released < 0n || released > vested) throw new Error("invalid release counter");
   return {cap, vested, claimable: vested - released, locked: cap - vested};
 }
+
+export const GREXIE_PRIVATE_SALE_CAP = 400_000n * 10n ** 18n;
+
+/** Off-chain company inventory check only. Use finalized releases and a serialized ledger.
+ * A delivery replaces its reservation. Later vesting cannot replenish the initial tranche.
+ */
+export function grexieSaleRemainingAfter(input: {
+  chainId: number; source: MainnetTreasury; genesisMs: bigint; blockMs: bigint;
+  released: bigint; otherCommitted: bigint; soldOrReserved: bigint; requested: bigint;
+}): bigint {
+  const {chainId, source, genesisMs, blockMs, released, otherCommitted, soldOrReserved, requested} = input;
+  if (chainId !== 4134 || source !== "grexie_treasury" || blockMs < genesisMs)
+    throw new Error("requires the production Grexie treasury after genesis");
+  for (const n of [released, otherCommitted, soldOrReserved, requested]) {
+    if (typeof n !== "bigint" || n < 0n || n >= (1n << 128n)) throw new RangeError("invalid inventory");
+  }
+  const initial = treasuryVesting(source, genesisMs, blockMs, released).cap / 10n;
+  const inventory = (released < initial ? released : initial) - otherCommitted;
+  const free = (inventory < GREXIE_PRIVATE_SALE_CAP ? inventory : GREXIE_PRIVATE_SALE_CAP) - soldOrReserved;
+  if (free < requested) throw new Error("private sale exceeds remaining inventory");
+  return free - requested;
+}

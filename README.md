@@ -84,3 +84,11 @@ It waits at least the indicated delay or stops if that delay exceeds the
 remaining deadline. A timeout does not establish that a transfer failed.
 Check its hash before deciding what to do. The client never retries a POST
 or switches to another endpoint to avoid a limit.
+
+### Draft economics tools
+
+Use `calibrateResourceFees(usdMicrosPerFort, revision, validFrom, validUntil)` for offline FIP-100 scenarios. Pass the resulting integer table and a chain 4134 request to `quoteResourceFee`. Supply a trusted snapshot of the target's local fee and minimum for calls. The total includes the tip and must fit the user's maximum. The quote is inactive. V6 ignores this simulation and uses its original settlement rules.
+
+A fixed rate in FORT grows more expensive in dollars if FORT appreciates. For a wallet spending limit, use the smaller of the user's FORT limit and `feeBudgetCap(budget, observedMicros)`. The first parameter is in ten-millionths of USD (5 for a transfer or 10 for a simple call in the provisional scenarios). The second is an independent, recent price estimate in microdollars per FORT. Stop if that estimate is unavailable or stale, or if the quote exceeds the limit. This protects the budget at the supplied price. It cannot update the network schedule or guarantee inclusion.
+
+`grexieSaleRemainingAfter` checks a proposed delivery against reconciled Grexie inventory in base units. It neither reserves nor transfers funds. Only finalized releases from the initial tranche count. Account for sales and pending reservations once, in a serialized company ledger. See [FIP-101](https://fortitude.grexie.com/specs/FIP-101.md).
