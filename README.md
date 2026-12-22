@@ -65,3 +65,13 @@ profile identifiers require a fresh isolated store.
 Run `npm run build` and `npm test`. To require the two-certificate archive
 regression, use the node's `FORT_EXPORT_R6_VECTORS_DIR` output as
 `FORT_R6_VECTORS_DIR` and set `FORT_REQUIRE_SEGMENT_CERT=1`.
+
+### RPC limits and availability
+
+A rejected HTTP request raises `FortitudeHttpError` with `status` and, when
+provided, `retryAfterMs`. This includes non-JSON responses from the edge.
+`waitForReceipt` bounds the entire read loop including an in-flight fetch.
+It waits at least the indicated delay or stops if that delay exceeds the
+remaining deadline. A timeout does not establish that a transfer failed.
+Check its hash before deciding what to do. The client never retries a POST
+or switches to another endpoint to avoid a limit.
