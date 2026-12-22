@@ -34,6 +34,17 @@ await rpc.requestFaucet({
 });
 ```
 
+## Draft mainnet treasury recipients
+
+`mainnetTreasuryRecipient(role)` returns the verified public payment keys and display ID for
+`grexie_treasury`, `ecosystem_grants`, `community_adoption` or `security_research`.
+Use `encodeShieldedAddress(mainnetTreasuryRecipient("grexie_treasury"))` to get a complete
+`forts1:` address. The short display ID cannot receive shielded payments. The lookup
+does not select a network, authorize a release or change the testnet faucet.
+
+Keep `src/FIP-101-treasuries.json` byte-identical to the core repository's
+`specs/FIP-101-treasuries.json`. Review each role's address digest independently.
+
 ## Live Wallet
 
 Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the production self-custodial multi-chain & Fortitude v0.4.0 shielded ZK-STARK wallet powered by `libfortitude`.
@@ -41,3 +52,16 @@ Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the production self-c
 ## License
 
 MIT © 2026 Grexie
+
+### FIP-106 observation tests
+
+The sector registry simulates the lifecycle locally. Its signature checks and
+lineage count cannot grant network capacity. Explicitly register the reduced
+fixture with `registerProfile(hexToBytes(FIP106_OBSERVATION_PROFILE))`.
+Unregistered profiles and inconsistent snapshots are rejected. Restore only
+authenticated snapshots from trusted storage. Earlier experiments with other
+profile identifiers require a fresh isolated store.
+
+Run `npm run build` and `npm test`. To require the two-certificate archive
+regression, use the node's `FORT_EXPORT_R6_VECTORS_DIR` output as
+`FORT_R6_VECTORS_DIR` and set `FORT_REQUIRE_SEGMENT_CERT=1`.

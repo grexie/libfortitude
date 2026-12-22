@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2";
 import { shake256 } from "@noble/hashes/sha3";
 import { bytesToHex, concatBytes, hexToBytes, sha3256, u32le, u64le, verifyMlDsa65 } from "./crypto.js";
 
@@ -32,6 +33,31 @@ export interface Fip106SectorRecord {
   proveWindow: bigint;
 }
 
+// Only the reduced observation fixture has a verifier. It grants no network capacity.
+export const FIP106_OBSERVATION_PROFILE = "e634014d438e15141ac6dafa6cdde0c453bd69d5d5e4d75e11a4bb4cad3306e8";
+
+function validRecord(r: Fip106SectorRecord): boolean {
+  const ints = [r.chainId, r.sectorNumber, r.regEpoch, r.precommitHeight, r.minChallengeDelay, r.proveWindow];
+  const digests = [r.genesisHash, r.profile, r.regAnchor, r.regBeacon, r.assignmentId,
+    r.commD, r.commC, r.commR, r.replacesPcId];
+  return ints.every(v => typeof v === "bigint" && v >= 0n && v < 1n << 64n)
+    && r.minChallengeDelay > 0n && r.proveWindow > 0n
+    && r.precommitHeight + r.minChallengeDelay + r.proveWindow < 1n << 64n
+    && r.providerPubkey.length === 1952 && (r.kind === 0 || r.kind === 1)
+    && digests.every(d => d.length === 32);
+}
+
+/** Input to the reference graph only. This does not verify a storage proof. */
+export function referenceReplicaId(provider: Uint8Array, sector: bigint, ticket: Uint8Array, commD: Uint8Array): Uint8Array {
+  if ([provider, ticket, commD].some(d => d.length !== 32) || sector < 0n || sector >= 1n << 64n)
+    throw new RangeError("invalid replica input");
+  const seed = new Uint8Array(32);
+  seed[0] = 8;
+  const id = sha256(concatBytes(provider, u64le(sector).reverse(), ticket, commD, seed));
+  id[31] &= 63;
+  return id;
+}
+
 export const FIP106_MAX_INDEX_DRAWS = 256;
 
 /**
@@ -62,6 +88,8 @@ export function encodePreCommitUnsignedBody(
   commR: Uint8Array,
   proofBytes: Uint8Array
 ): Uint8Array {
+  if (proofBytes.length > 262144 || commC.length !== 32 || commR.length !== 32)
+    throw new RangeError("invalid precommit fields");
   if (context281.length !== 281) throw new Error("context must be 281 bytes");
   if (pubkey1952.length !== 1952) throw new Error("pubkey must be 1952 bytes");
   return concatBytes(
@@ -83,6 +111,8 @@ export function encodeProveCommitUnsignedBody(
   pcId: Uint8Array,
   proofBytes: Uint8Array
 ): Uint8Array {
+  if (proofBytes.length > 262144 || [genesisHash, profile, pcId].some(d => d.length !== 32)
+      || chainId < 0n || chainId >= 1n << 64n) throw new RangeError("invalid prove-commit fields");
   return concatBytes(
     Uint8Array.of(0x02),
     u64le(chainId),
@@ -214,6 +244,7 @@ export class Fip106SectorRegistry {
   private readonly activeLineages = new Set<string>();
 
   registerProfile(profile: Uint8Array): void {
+    if (bytesToHex(profile) !== FIP106_OBSERVATION_PROFILE) throw new Error("unsupported observation profile");
     this.registeredProfiles.add(bytesToHex(profile));
   }
 
@@ -225,7 +256,8 @@ export class Fip106SectorRegistry {
     rec: Fip106SectorRecord,
     claimedPrecommitId: Uint8Array
   ): { ok: boolean; reason?: string; ticketHex?: string; pcIdHex?: string } {
-    if (this.registeredProfiles.size > 0 && !this.registeredProfiles.has(bytesToHex(rec.profile))) {
+    if (!validRecord(rec)) return { ok: false, reason: "invalid record or height overflow" };
+    if (!this.registeredProfiles.has(bytesToHex(rec.profile))) {
       return { ok: false, reason: "unregistered FIP-106 proof profile" };
     }
     if (rec.kind === 1) {
@@ -257,7 +289,7 @@ export class Fip106SectorRegistry {
     if (!isZero32(rec.replacesPcId)) {
       const predHex = bytesToHex(rec.replacesPcId);
       const pred = this.precommits.get(predHex);
-      if (!pred || pred.status !== "Active" || pred.providerHex !== provHex) {
+      if (!pred || pred.status !== "Active" || pred.providerHex !== provHex || pred.rec.kind !== 0) {
         return { ok: false, reason: "replaces target is not an active sector owned by provider" };
       }
       if (this.pendingReplacements.has(predHex)) {
@@ -270,7 +302,7 @@ export class Fip106SectorRegistry {
     this.highWaterSector.set(provHex, rec.sectorNumber);
     this.reservedCommR.add(commRHex);
     this.precommits.set(pcHex, {
-      rec: { ...rec },
+      rec: structuredClone(rec),
       providerHex: provHex,
       pcId: precommitId,
       lineageHex,
@@ -296,6 +328,8 @@ export class Fip106SectorRegistry {
   proveCommit(
     sub: Fip106ProveCommitSubmission
   ): { ok: boolean; reason?: string; creditedLineages?: number } {
+    if (!validRecord(sub.record) || sub.challengeSeed.length !== 32 || sub.columnOpeningDigest.length !== 32)
+      return { ok: false, reason: "invalid prove-commit record" };
     const { precommitId } = deriveFip106Ids(sub.record);
     const pcHex = bytesToHex(precommitId);
     const entry = this.precommits.get(pcHex);
@@ -306,6 +340,10 @@ export class Fip106SectorRegistry {
       return { ok: false, reason: `precommit not pending (status=${entry.status})` };
     }
 
+    if (entry.rec.precommitHeight !== sub.record.precommitHeight ||
+        entry.rec.minChallengeDelay !== sub.record.minChallengeDelay ||
+        entry.rec.proveWindow !== sub.record.proveWindow)
+      return { ok: false, reason: "changed challenge schedule" };
     const hChal = entry.rec.precommitHeight + entry.rec.minChallengeDelay;
     const hExpiry = hChal + entry.rec.proveWindow;
     if (sub.challengeHeight !== hChal) {
@@ -397,7 +435,7 @@ export class Fip106SectorRegistry {
   static fromStateJson(raw: string): Fip106SectorRegistry {
     const snap = JSON.parse(raw) as Fip106RegistrySnapshotJson;
     const reg = new Fip106SectorRegistry();
-    for (const p of snap.registeredProfiles) reg.registeredProfiles.add(p);
+    for (const p of snap.registeredProfiles) reg.registerProfile(hexToBytes(p));
     for (const a of snap.authorizedAssignments) reg.authorizedAssignments.add(a);
     for (const r of snap.reservedCommR) reg.reservedCommR.add(r);
     for (const [k, v] of Object.entries(snap.highWaterSector)) reg.highWaterSector.set(k, BigInt(v));
@@ -430,6 +468,56 @@ export class Fip106SectorRegistry {
         status: s.status,
       });
     }
+    // Rebuild all redundant indices from the sector records. This checks
+    // consistency only. Snapshots must still come from a trusted local store.
+    const high = new Map<string, bigint>();
+    const reserved = new Set<string>();
+    const pending = new Map<string, string>();
+    const active = new Set<string>();
+    const numbers = new Set<string>();
+    const successors = new Set<string>();
+    for (const [id, e] of reg.precommits) {
+      const r = e.rec;
+      if (!validRecord(r) || !reg.registeredProfiles.has(bytesToHex(r.profile))
+          || !["Pending", "Active", "Retired", "Expired"].includes(e.status)
+          || (r.kind === 0 ? !isZero32(r.assignmentId) :
+              isZero32(r.assignmentId) || !reg.authorizedAssignments.has(bytesToHex(r.assignmentId))))
+        throw new Error("invalid stored sector");
+      const { provider, precommitId } = deriveFip106Ids(r);
+      const root = bytesToHex(r.commR);
+      const key = e.providerHex + "/" + r.sectorNumber;
+      if (id !== bytesToHex(precommitId) || id !== bytesToHex(e.pcId)
+          || e.providerHex !== bytesToHex(provider) || reserved.has(root) || numbers.has(key))
+        throw new Error("inconsistent stored sector identity");
+      numbers.add(key);
+      reserved.add(root);
+      if ((high.get(e.providerHex) ?? -1n) < r.sectorNumber) high.set(e.providerHex, r.sectorNumber);
+      if (e.status === "Active") active.add(id);
+      if (isZero32(r.replacesPcId)) {
+        if (e.lineageHex !== id) throw new Error("invalid lineage");
+      } else {
+        const parent = bytesToHex(r.replacesPcId);
+        const prev = reg.precommits.get(parent);
+        if (!prev || prev.providerHex !== e.providerHex || prev.rec.kind !== 0
+            || prev.rec.sectorNumber >= r.sectorNumber || e.lineageHex !== prev.lineageHex
+            || !["Active", "Retired"].includes(prev.status))
+          throw new Error("invalid replacement");
+        if (e.status === "Pending") {
+          if (pending.has(parent) || prev.status !== "Active") throw new Error("invalid pending replacement");
+          pending.set(parent, id);
+        } else if (e.status !== "Expired") {
+          if (successors.has(parent) || prev.status !== "Retired") throw new Error("invalid retirement");
+          successors.add(parent);
+        }
+      }
+    }
+    for (const [id, e] of reg.precommits)
+      if (e.status === "Retired" && !successors.has(id)) throw new Error("missing successor");
+    if (active.size !== reg.activeLineages.size || [...active].some(k => !reg.activeLineages.has(k))
+        || high.size !== reg.highWaterSector.size || [...high].some(([k,v]) => reg.highWaterSector.get(k) !== v)
+        || pending.size !== reg.pendingReplacements.size || [...pending].some(([k,v]) => reg.pendingReplacements.get(k) !== v)
+        || reserved.size !== reg.reservedCommR.size || [...reserved].some(k => !reg.reservedCommR.has(k)))
+      throw new Error("inconsistent FIP-106 registry indices");
     return reg;
   }
 }
