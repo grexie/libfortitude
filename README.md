@@ -41,7 +41,7 @@ const gist_url = window.prompt(
 if (gist_url) await rpc.requestFaucet({...target, claim_token, gist_url});
 ```
 
-Each GitHub account can claim once per testnet asset per 24 hours. Use a new public gist with only the code. The faucet can associate the requesting account with the destination. A timeout after submission can consume the allowance. Check the wallet before retrying.
+One verified GitHub account can claim up to **0.5 shielded FORT** and **10 tFRC20** per rolling 24 hours on Chain 4080. Each asset has its own clock. The writer keys the allowance to the numeric GitHub user ID and asset across all recipient addresses, tags and IPs. One submission uses the full allowance for that asset, even when the relay result is uncertain. Use a new public gist with only the code. The faucet can associate the requesting account with the destination. A timeout after submission can consume the allowance. Check the wallet before retrying.
 
 ## Draft mainnet treasury recipients
 

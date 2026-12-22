@@ -415,7 +415,10 @@ export interface FaucetInfo {
   network?: string;
   chain_id?: number;
   faucet_address?: string;
+  /** Per-account rolling allowance, as an integer string in 18-decimal base units. */
   fort_drip_amount?: string;
+  /** Null if no test token is configured. Older writers may omit this field. */
+  frc20_drip_amount?: string | null;
   frc20_contract?: string | null;
   fir1_contract?: string | null;
   cooldown_seconds?: number;
