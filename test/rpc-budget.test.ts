@@ -43,3 +43,24 @@ test("A18 abort a stalled receipt read when its overall deadline expires", async
   await assert.rejects(rpc.waitForReceipt("00", 40, 5), /Timed out/);
   assert.ok(aborted);
 });
+
+test("A18 no FRC-20 storage fallback when any view requests backoff", async (t) => {
+  const rpc = new FortitudeRpcClient("https://rpc.invalid");
+  const paths: string[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    paths.push(new URL(url).pathname);
+    const i = paths.length;
+    if (i === 1) return new Response("", { status: 429 });
+    if (i === 3) return new Response("", { status: 503, headers: { "Retry-After": "2" } });
+    if (i === 6) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return new Response("", { status: 429, headers: { "Retry-After": " 3 " } });
+    }
+    return new Response("", { status: 400 });
+  });
+  await assert.rejects(rpc.getFrc20Balance("a", new Uint8Array(32)),
+    e => e instanceof FortitudeHttpError && e.status === 429);
+  await assert.rejects(rpc.getFrc20Metadata("a"),
+    e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
+  assert.deepEqual(paths, Array(6).fill("/call"));
+});

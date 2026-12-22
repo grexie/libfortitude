@@ -435,6 +435,10 @@ export class FortitudeHttpError extends Error {
   }
 }
 
+function requiresBackoff(error: unknown): error is FortitudeHttpError {
+  return error instanceof FortitudeHttpError && (error.status === 429 || error.retryAfterMs !== undefined);
+}
+
 async function checkResponse(res: Response, path: string): Promise<void> {
   if (res.ok) return;
   const hint = res.headers.get("retry-after")?.trim();
@@ -576,7 +580,7 @@ export class FortitudeRpcClient {
   /**
    * Reads a holder's FRC-20 balance via deterministic read-only `balanceOf(tag32)` call first
    * (guaranteed identical across Forlica & Rust contracts — `[P1-07]`), falling back to canonical
-   * `b:<tag32>` storage lookup ONLY if `/call` fails. Throws explicitly if both paths fail or
+   * `b:<tag32>` storage lookup if `/call` fails without a backoff signal. Throws explicitly if both paths fail or
    * return an unrecognized byte width so unavailable/unsupported contracts are never masked as `0n`.
    */
   async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
@@ -587,6 +591,7 @@ export class FortitudeRpcClient {
       if (out.length === 16) return decodeU128Le(out);
       callErr = new Error(`unsupported FRC-20 balanceOf return length: ${out.length}`);
     } catch (e) {
+      if (requiresBackoff(e)) throw e;
       callErr = e;
     }
     const keyHex = frc20BalanceStorageKeyHex(ownerTag);
@@ -609,13 +614,26 @@ export class FortitudeRpcClient {
    */
   async getFrc20Metadata(contractAddress: string): Promise<Frc20Metadata> {
     try {
-      const [nameB, symB, decB, iconB, supB] = await Promise.all([
+      // A fast unsupported getter must not hide a slower rate-limit response.
+      const results = await Promise.allSettled([
         this.callContract(contractAddress, encodeFrc20Name()),
         this.callContract(contractAddress, encodeFrc20Symbol()),
         this.callContract(contractAddress, encodeFrc20Decimals()),
         this.callContract(contractAddress, encodeFrc20IconUrl()),
         this.callContract(contractAddress, encodeFrc20TotalSupply()),
       ]);
+      let backoff: FortitudeHttpError | undefined;
+      for (const result of results) {
+        if (result.status === "rejected" && requiresBackoff(result.reason) &&
+            (!backoff || (result.reason.retryAfterMs ?? 0) > (backoff.retryAfterMs ?? 0))) {
+          backoff = result.reason;
+        }
+      }
+      if (backoff) throw backoff;
+      const [nameB, symB, decB, iconB, supB] = results.map(result => {
+        if (result.status === "rejected") throw result.reason;
+        return result.value;
+      });
       return {
         name: decodeFip4String(nameB).value,
         symbol: decodeFip4String(symB).value,
@@ -624,7 +642,8 @@ export class FortitudeRpcClient {
         totalSupply:
           supB.length === 32 ? decodeU256Le(supB) : supB.length === 16 ? decodeU128Le(supB) : 0n,
       };
-    } catch {
+    } catch (e) {
+      if (requiresBackoff(e)) throw e;
       const td = new TextDecoder();
       const [nameB, symB, decB, iconB, supB] = await Promise.all([
         this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name")),
