@@ -648,29 +648,7 @@ test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
   badMan[40] ^= 0xff;
   assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, manifestBody: badMan }).ok, false);
 
-  // [A14] Vesting boundary parity (epochs 2,190 and 87,600, duplicate release prevention)
-  const QUARTER = 2190n;
-  const TRANCHES = 40n;
-  const PER_TRANCHE = 250_000n * 10n ** 18n;
-  const claimed = new Set<bigint>();
-  const claimAt = (epoch: bigint) => {
-    const unlocked = epoch / QUARTER > TRANCHES ? TRANCHES : epoch / QUARTER;
-    let delta = 0n;
-    for (let k = 1n; k <= unlocked; k++) {
-      if (!claimed.has(k)) {
-        claimed.add(k);
-        delta += PER_TRANCHE;
-      }
-    }
-    return delta;
-  };
-  assert.equal(claimAt(2189n), 0n);
-  assert.equal(claimAt(2190n), PER_TRANCHE);
-  assert.equal(claimAt(2190n), 0n);
-  assert.equal(claimAt(87599n), 38n * PER_TRANCHE);
-  assert.equal(claimAt(87600n), PER_TRANCHE);
-  assert.equal(claimAt(87601n), 0n);
-  assert.equal(BigInt(claimed.size) * PER_TRANCHE, 10_000_000n * 10n ** 18n);
+  // Boundaries are covered by the shared treasury API tests below.
 });
 
 test("v0.4.5 FIP-106 sector registry state machine (A08)", () => {
@@ -1325,4 +1303,25 @@ test("FIP-108 padded archive placement agrees with Rust across sparse gaps", () 
   assert.throws(() => archiveCommD([]));
   assert.equal(bytesToHex(archiveCommD([piece(1, 128, new Uint8Array(128))])),
     "077e5fde35c50a9303a55009e3498a4ebedff39c42b710b730d8ec7ac7afa63e");
+});
+
+import { treasuryVesting, VESTING_TERM_MS, MAINNET_CHAIN_ID, FINAL_TESTNET_CHAIN_ID } from "../src/index.js";
+test("FIP-101 release uses block milliseconds on the production chain", () => {
+  assert.deepEqual([MAINNET_CHAIN_ID, FINAL_TESTNET_CHAIN_ID, DEFAULT_CHAIN_ID], [4134,4314,4080]);
+  let total = 0n;
+  for (const role of ["grexie_treasury", "ecosystem_grants", "community_adoption", "security_research"] as const) {
+    const at = (ms: bigint, paid=0n) => treasuryVesting(role,1000n,ms,paid);
+    const {cap,vested}=at(1000n);
+    total+=vested;
+    assert.equal(at(999n).vested,0n);
+    assert.equal(vested,cap/10n);
+    assert.equal(at(1000n,vested).claimable,0n);
+    assert.equal(at(1001n,vested).claimable,(cap-vested)/VESTING_TERM_MS);
+    assert.equal(at(1000n+VESTING_TERM_MS/2n).vested,55n*cap/100n);
+    assert.equal(at(1000n+VESTING_TERM_MS).vested,cap);
+    assert.equal(at(1001n+VESTING_TERM_MS,cap).claimable,0n);
+    assert.throws(()=>at(1000n,vested+1n));
+    assert.throws(()=>at(-1n));
+  }
+  assert.equal(total,4_000_000n*10n**18n);
 });

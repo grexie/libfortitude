@@ -5,6 +5,9 @@ import { getMessage } from "@noble/post-quantum/utils";
 import { bech32m } from "@scure/base";
 
 export const FORT_ADDRESS_HRP = "fort";
+/** Reserved network identities. The current testnet remains the client default. */
+export const MAINNET_CHAIN_ID = 4134;
+export const FINAL_TESTNET_CHAIN_ID = 4314;
 export const DEFAULT_CHAIN_ID = 4080;
 export const FORT_DECIMALS = 18;
 

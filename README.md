@@ -4,7 +4,7 @@ Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-D
 
 ## Features
 
-- **Protocol V5 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Winterfell PQ FRI ZK-STARK proving for private native `FORT` transfers (`forts1:...`) and anonymous `FRC-20` contract calls (`tag32`). Non-anonymous public transactions are disabled at the network level.
+- **Protocol V6 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Winterfell PQ FRI ZK-STARK proving for private native `FORT` transfers (`forts1:...`) and anonymous `FRC-20` contract calls (`tag32`). Non-anonymous public transactions are disabled at the network level.
 - **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and spend keys deterministically from a Passkey's W3C WebAuthn `prf` extension output.
 - **Pinned-Roster Finality Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `verifyReceiptDetailed`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback.
 - **Rate-Limited RPC & Testnet Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc-testnet-v0.1.2.fortitude.grexie.com` (Chain ID `4080`).
@@ -26,13 +26,22 @@ const wallet = reg.wallet ?? await WebAuthnPrfWallet.unlockWithPasskey({
   credentialIdBase64Url: reg.credentialIdBase64Url,
 });
 
-// 2. Connect to Fortitude v0.4.0 Testnet (Chain 4080) & request shielded FORT notes
+// 2. Connect to Fortitude v0.4.6 Testnet (Chain 4080) & request shielded FORT notes
 const rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
-await rpc.requestFaucet({
-  asset: "FORT_SHIELDED",
+const target = {
+  asset: "FORT_SHIELDED" as const,
   shielded_address: getWalletShieldedAddress(wallet),
-});
+};
+const {code, claim_token} = await rpc.requestFaucetCode(target);
+// Only the public code goes into the gist. Keep claim_token in memory.
+const gist_url = window.prompt(
+  "Create a public GitHub gist with only fortitude.txt containing " +
+  code + " and paste the gist URL here within ten minutes."
+);
+if (gist_url) await rpc.requestFaucet({...target, claim_token, gist_url});
 ```
+
+Each GitHub account can claim once per testnet asset per 24 hours. Use a new public gist with only the code. The faucet can associate the requesting account with the destination. A timeout after submission can consume the allowance. Check the wallet before retrying.
 
 ## Draft mainnet treasury recipients
 

@@ -49,6 +49,8 @@ export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
 ];
 
 export interface NodeStatus {
+  /** Lowercase 32-byte hex. Older servers omit it. Check against a trusted pin. */
+  genesis_hash?: string;
   version?: string;
   chain_id: number;
   protocol_version?: number;
@@ -395,7 +397,20 @@ export interface TxReceipt {
   output: number[];
 }
 
+export type FaucetTarget =
+  | { asset: "FRC20" | "TFRC20" | "FIR1" | "TFIR1"; owner_tag_hex: string }
+  | { asset: "FORT" | "FORT_SHIELDED"; address: string }
+  | { asset: "FORT" | "FORT_SHIELDED"; shielded_address: ShieldedPaymentAddress };
+export interface FaucetChallenge {
+  /** Only code should appear in fortitude.txt. Never publish claim_token. */
+  code: string;
+  claim_token: string;
+  expires_in: number;
+}
 export interface FaucetInfo {
+  verification?: "github-gist-v1";
+  code_ttl_seconds?: number;
+  github_account_cooldown_seconds?: number;
   enabled: boolean;
   network?: string;
   chain_id?: number;
@@ -706,12 +721,11 @@ export class FortitudeRpcClient {
     return this.get("/faucet/info");
   }
 
-  requestFaucet(req: {
-    asset?: "FORT" | "FORT_SHIELDED" | "FRC20" | "FIR1";
-    address?: string;
-    owner_tag_hex?: string;
-    shielded_address?: ShieldedPaymentAddress;
-  }): Promise<FaucetDripResponse> {
+  requestFaucetCode(target: FaucetTarget): Promise<FaucetChallenge> {
+    return this.post("/faucet", { ...target, issue_code: true });
+  }
+
+  requestFaucet(req: FaucetTarget & { claim_token: string; gist_url: string }): Promise<FaucetDripResponse> {
     return this.post("/faucet", req);
   }
 

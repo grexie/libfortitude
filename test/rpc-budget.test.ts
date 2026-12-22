@@ -11,7 +11,7 @@ test("A18 rate limits and receipt recovery never replay writes", async (t) => {
   });
   await assert.rejects(rpc.getAccount("a"), e =>
     e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
-  await assert.rejects(rpc.requestFaucet({asset:"FORT_SHIELDED"}), FortitudeHttpError);
+  await assert.rejects(rpc.requestFaucet({asset:"FORT_SHIELDED",address:"forts1:fixture",claim_token:"local",gist_url:"https://gist.github.com/user/12345"}), FortitudeHttpError);
   await assert.rejects(rpc.waitForReceipt("00", 250, 5), /Timed out/);
   assert.equal(calls, 3);
 });
@@ -63,4 +63,21 @@ test("A18 no FRC-20 storage fallback when any view requests backoff", async (t) 
   await assert.rejects(rpc.getFrc20Metadata("a"),
     e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
   assert.deepEqual(paths, Array(6).fill("/call"));
+});
+
+test("Gist verification uses separate explicit requests for both assets",async t=>{
+  const rpc=new FortitudeRpcClient("https://rpc.invalid");
+  const sent: unknown[]=[];
+  t.mock.method(globalThis,"fetch",async (url:string,params:RequestInit)=>{
+    assert.equal(url,"https://rpc.invalid/faucet");
+    const body=JSON.parse(String(params.body)); sent.push(body);
+    return Response.json(body.issue_code ? {code:"public",claim_token:"private",expires_in:600} : {ok:true});
+  });
+  for (const target of [{asset:"FRC20",owner_tag_hex:"aa".repeat(32)},{asset:"FORT_SHIELDED",address:"forts1:fixture"}] as const){
+    const challenge=await rpc.requestFaucetCode(target);
+    assert.deepEqual(sent.pop(),{...target,issue_code:true});
+    const proof={...target,claim_token:challenge.claim_token,gist_url:"https://gist.github.com/user/12345"};
+    assert.equal((await rpc.requestFaucet(proof)).ok,true);
+    assert.deepEqual(sent.pop(),proof);
+  }
 });
