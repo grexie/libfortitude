@@ -427,6 +427,33 @@ export interface BlockEvent {
   tx_count: number;
 }
 
+/** HTTP problems remain typed even when the edge returns a non-JSON error page. */
+export class FortitudeHttpError extends Error {
+  constructor(public readonly status: number, message: string, public readonly retryAfterMs?: number) {
+    super(message);
+    this.name = "FortitudeHttpError";
+  }
+}
+
+async function checkResponse(res: Response, path: string): Promise<void> {
+  if (res.ok) return;
+  const hint = res.headers.get("retry-after")?.trim();
+  let delay: number | undefined;
+  if (hint) {
+    if (/^[0-9]+$/.test(hint)) delay = Number(hint) * 1000;
+    else {
+      const when = Date.parse(hint);
+      if (Number.isFinite(when)) delay = Math.max(0, when - Date.now());
+    }
+  }
+  let message = `HTTP ${res.status} on ${path}`;
+  try {
+    const body = await res.json();
+    if (typeof body?.error === "string") message = body.error;
+  } catch { /* Non-JSON error pages carry no additional RPC information. */ }
+  throw new FortitudeHttpError(res.status, message, delay);
+}
+
 export class FortitudeRpcClient {
   public readonly rpcUrl: string;
   private readonly apiKey?: string;
@@ -443,13 +470,10 @@ export class FortitudeRpcClient {
     return h;
   }
 
-  private async get<T>(path: string): Promise<T> {
-    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers() });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
-    }
-    return data as T;
+  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers(), signal });
+    await checkResponse(res, path);
+    return await res.json() as T;
   }
 
   private async post<T>(path: string, body: unknown): Promise<T> {
@@ -458,11 +482,8 @@ export class FortitudeRpcClient {
       headers: this.headers(true),
       body: stringifyJsonWithBigInt(body),
     });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
-    }
-    return data as T;
+    await checkResponse(res, path);
+    return await res.json() as T;
   }
 
   getHealth(): Promise<{ ok: boolean; service: string; version?: string }> {
@@ -476,13 +497,11 @@ export class FortitudeRpcClient {
   async getAccount(address: string): Promise<AccountState> {
     const path = `/account/${encodeURIComponent(address)}`;
     const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers() });
+    await checkResponse(res, path);
     const text = await res.text();
     // Quote large u128 `balance` integers before JSON.parse so 18-decimal FORT balances never lose precision!
     const safeText = text.replace(/"balance"\s*:\s*(\d+)/g, '"balance":"$1"');
     const data = JSON.parse(safeText);
-    if (!res.ok) {
-      throw new Error((data as any)?.error || `HTTP ${res.status} on ${path}`);
-    }
     return data as AccountState;
   }
 
@@ -495,8 +514,8 @@ export class FortitudeRpcClient {
     return this.get(`/block-header/${height}`);
   }
 
-  getReceipt(txHashHex: string): Promise<TxReceipt> {
-    return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`);
+  getReceipt(txHashHex: string, signal?: AbortSignal): Promise<TxReceipt> {
+    return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`, signal);
   }
 
   getTxStatus(txHashHex: string): Promise<{ status: "finalized" | "included" | "failed" | "pending" | "history_syncing" | "unknown"; receipt?: TxReceipt; history_synced_floor?: number }> {
@@ -505,13 +524,30 @@ export class FortitudeRpcClient {
 
   /** Polls until a submitted transaction has an included/finalized/failed receipt (`[P1-06]`). */
   async waitForReceipt(txHashHex: string, timeoutMs = 15_000, pollMs = 500): Promise<TxReceipt> {
+    if (![timeoutMs, pollMs].every(n => Number.isSafeInteger(n) && n > 0 && n <= 2147483647)) {
+      throw new RangeError("Expected positive timer intervals in milliseconds");
+    }
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      try {
-        return await this.getReceipt(txHashHex);
-      } catch {
-        await new Promise((r) => setTimeout(r, pollMs));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      while (Date.now() < deadline && !controller.signal.aborted) {
+        let delay = pollMs;
+        try {
+          return await this.getReceipt(txHashHex, controller.signal);
+        } catch (err) {
+          if (controller.signal.aborted) break;
+          if (err instanceof FortitudeHttpError) {
+            if (![404, 408, 429, 502, 503, 504].includes(err.status)) throw err;
+            delay = Math.max(delay, err.retryAfterMs ?? (err.status === 429 ? 1000 : 0));
+          } else if (!(err instanceof TypeError)) throw err;
+        }
+        // Stop instead of retrying before the server permits another read.
+        if (delay >= deadline - Date.now()) break;
+        await new Promise(resolve => setTimeout(resolve, delay));
       }
+    } finally {
+      clearTimeout(timer);
     }
     throw new Error(`Timed out waiting for receipt of tx ${txHashHex}`);
   }
