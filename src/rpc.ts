@@ -258,8 +258,9 @@ export async function verifyReceiptDetailed(
     }
   }
 
-  if (!verifyFinalityCertificate(activeCert, expectedChainId, Array.from(pinnedRoster), minQuorum)) {
-    return { status: "invalid", reason: "quorum FinalityCertificate failed ML-DSA-65 verification" };
+  const rejection = finalityRejection(activeCert, expectedChainId, pinnedRoster, minQuorum);
+  if (rejection) {
+    return { status: "invalid", reason: `FinalityCertificate rejected (${rejection})` };
   }
   if (activeCert.height - receipt.block_height > maxHops) {
     return {
@@ -330,16 +331,51 @@ export function verifyFinalityCertificate(
   trustedValidators: string[],
   minQuorum = 2
 ): boolean {
-  if (!cert || cert.chain_id !== expectedChainId || minQuorum <= 0) return false;
+  return finalityRejection(cert, expectedChainId, trustedValidators, minQuorum) === null;
+}
+
+export type FinalityRejection = "chain" | "genesis" | "threshold" | "statement" | "encoding"
+  | "attestation_network" | "roster" | "identity" | "signature" | "insufficient_distinct_votes";
+
+/** Return a bounded diagnostic for untrusted JSON. A null result still requires
+ * the application to check the certificate against canonical local history. */
+export function finalityRejection(
+  cert: FinalityCertificateJson, expectedChainId: number, trustedValidators: readonly string[], minQuorum = 2
+): FinalityRejection | null {
+  try {
+    return inspectCertificate(cert, expectedChainId, trustedValidators, minQuorum);
+  } catch {
+    return "encoding";
+  }
+}
+
+function inspectCertificate(
+  cert: FinalityCertificateJson, expectedChainId: number, trustedValidators: readonly string[], minQuorum: number
+): FinalityRejection | null {
+  if (!cert || cert.chain_id !== expectedChainId) return "chain";
+  if (!Number.isSafeInteger(minQuorum) || minQuorum <= 0) return "threshold";
+  if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
+  const bytes = (a: number[], n: number) => Array.isArray(a) && a.length === n
+    && a.every(v => Number.isInteger(v) && v >= 0 && v <= 255);
+  if (!Number.isSafeInteger(cert.height) || cert.height < 0 || !Array.isArray(cert.attestations)
+      || ![cert.block_hash, cert.manifest_hash, cert.genesis_hash, cert.roots.state_root,
+            cert.roots.accounts_root, cert.roots.note_root, cert.roots.nullifier_root].every(a => bytes(a,32))) {
+    return "encoding";
+  }
   const expectedGenesis = defaultGenesisHash(expectedChainId);
-  if (!eqBytes(cert.genesis_hash, expectedGenesis)) return false;
+  if (!eqBytes(cert.genesis_hash, expectedGenesis)) return "genesis";
   const trustedSet = new Set(trustedValidators);
   const distinct = new Set<string>();
+  // The public roster cannot opt down to state-transfer quorum.
+  if (expectedChainId === 4080 && FORTITUDE_TESTNET_ROSTER.every(v => trustedSet.has(v))
+      && minQuorum < 2) return "threshold";
   for (const att of cert.attestations || []) {
+    if (!Number.isSafeInteger(att.timestamp_ms) || att.timestamp_ms < 0
+        || !Number.isInteger(att.protocol_version) || att.protocol_version < 0 || att.protocol_version > 0xffffffff
+        || att.sig_alg !== "MlDsa65" || !bytes(att.pubkey, 1952) || !bytes(att.signature, 3309)) return "encoding";
+    if (att.chain_id !== expectedChainId || !eqBytes(att.genesis_hash, expectedGenesis)) return "attestation_network";
     if (
-      att.chain_id !== expectedChainId ||
       att.height !== cert.height ||
-      !eqBytes(att.genesis_hash, expectedGenesis) ||
       !eqBytes(att.block_hash, cert.block_hash) ||
       !eqBytes(att.manifest_hash, cert.manifest_hash) ||
       !eqBytes(att.roots.state_root, cert.roots.state_root) ||
@@ -347,12 +383,12 @@ export function verifyFinalityCertificate(
       !eqBytes(att.roots.note_root, cert.roots.note_root) ||
       !eqBytes(att.roots.nullifier_root, cert.roots.nullifier_root)
     ) {
-      return false;
+      return "statement";
     }
-    if (trustedSet.size > 0 && !trustedSet.has(att.validator)) return false;
+    if (!trustedSet.has(att.validator)) return "roster";
     const pk = new Uint8Array(att.pubkey);
     const sig = new Uint8Array(att.signature);
-    if (deriveFortAddress(pk) !== att.validator) return false;
+    if (deriveFortAddress(pk) !== att.validator) return "identity";
     const digest = sha3256(
       concatBytes(
         CKPT_DOMAIN,
@@ -370,10 +406,10 @@ export function verifyFinalityCertificate(
         decodeFortAddress(att.validator)
       )
     );
-    if (!verifyMlDsa65(pk, digest, sig)) return false;
+    if (!verifyMlDsa65(pk, digest, sig)) return "signature";
     distinct.add(att.validator);
   }
-  return distinct.size >= minQuorum;
+  return distinct.size >= minQuorum ? null : "insufficient_distinct_votes";
 }
 
 export interface AccountState {

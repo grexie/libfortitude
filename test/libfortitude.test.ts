@@ -32,6 +32,8 @@ import {
   verifyCertifiedArchiveRange,
   verifyCertifiedArchiveRangeTwoLevel,
   verifyFinalityCertificate,
+  finalityRejection,
+  FORTITUDE_TESTNET_ROSTER,
   type FinalityCertificateJson,
   decodeI256Le,
   decodeShieldedAddress,
@@ -1324,4 +1326,25 @@ test("FIP-101 release uses block milliseconds on the production chain", () => {
     assert.throws(()=>at(-1n));
   }
   assert.equal(total,4_000_000n*10n**18n);
+});
+
+test("A18 diagnoses the original two-vote checkpoint and one-vote state transfer at 4080 height 20", () => {
+  const c: FinalityCertificateJson = JSON.parse(fs.readFileSync("test/4080-height-20.json","utf8"));
+  const roster = Array.from(FORTITUDE_TESTNET_ROSTER);
+  assert.equal(c.height, 20);
+  assert.equal(finalityRejection(c,4080,roster), null);
+  const [first] = c.attestations;
+  for (const attestations of [[first], [first, first]]) {
+    const one = { ...c, attestations };
+    assert.equal(finalityRejection(one,4080,roster), "insufficient_distinct_votes");
+    assert.equal(verifyFinalityCertificate(one,4080,roster), false);
+    assert.equal(verifyFinalityCertificate(one,4080,roster,1), false);
+  }
+  assert.equal(finalityRejection(c,4080,[]), "roster");
+  assert.equal(finalityRejection(c,4080,roster,NaN), "threshold");
+  assert.equal(finalityRejection({...c, height:21},4080,roster), "statement");
+  assert.equal(finalityRejection({...c, attestations:[{...first, pubkey: []}]},4080,roster), "encoding");
+  const damaged = structuredClone(c);
+  damaged.attestations[0].signature[0] ^= 1;
+  assert.equal(finalityRejection(damaged,4080,roster), "signature");
 });
