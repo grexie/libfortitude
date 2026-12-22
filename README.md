@@ -84,3 +84,9 @@ It waits at least the indicated delay or stops if that delay exceeds the
 remaining deadline. A timeout does not establish that a transfer failed.
 Check its hash before deciding what to do. The client never retries a POST
 or switches to another endpoint to avoid a limit.
+
+### Draft economics tools
+
+Use `quoteResourceFee({chainId:4134, operation:{kind:"transfer"}, tip:0n, maxTotal:50_000_000_000n})` to model a payment. The draft charges 0.00000005 FORT per payment, 0.0000001 FORT per simple call and 0.00000025 FORT plus 0.000000000001 FORT per code byte for deployment. Draft V7 limits a deployment to 65,536 bytes, including any submitted wrapper. Above 100,000 declared fuel, calls scale linearly with fuel. All amounts in the calculator are integer FORT base units. The total includes the tip and must fit the user's maximum. There is no exchange rate input. This preview does not activate on testnet or change V6 settlement.
+
+`grexieSaleRemainingAfter` checks a proposed delivery against reconciled Grexie inventory in base units. It neither reserves nor transfers funds. Only finalized releases from the initial tranche count. Account for sales and pending reservations once, in a serialized company ledger. See [FIP-101](https://fortitude.grexie.com/specs/FIP-101.md).
