@@ -521,3 +521,30 @@ export class Fip106SectorRegistry {
     return reg;
   }
 }
+
+/** FIP-107 §3.2. Supply the independently verified assignment and beacon.
+ * This helper derives a draw only. It never verifies or awards capacity.
+ */
+export function deriveFip107Window(
+  record: Fip106SectorRecord, epoch: bigint, cohort: number,
+  openingAnchor: Uint8Array, challengeBeacon: Uint8Array
+): {header: Uint8Array; seed: Uint8Array; indices: number[]} | null {
+  if (!validRecord(record) || typeof epoch !== "bigint" || epoch <= record.regEpoch ||
+      epoch >= (1n << 64n) || !Number.isInteger(cohort) || cohort < 0 || cohort >= 60 ||
+      openingAnchor.length !== 32 || challengeBeacon.length !== 32)
+    throw new RangeError("ineligible FIP-107 observation");
+  const { context281, precommitId } = deriveFip106Ids(record);
+  const prefix = concatBytes(context281.subarray(0, 72), precommitId);
+  const time = concatBytes(u64le(epoch), u32le(cohort));
+  const seed = sha3256(concatBytes(te.encode("fort:post:challenge:v2:"), prefix,
+    context281.subarray(72, 112), record.commR, time, openingAnchor, challengeBeacon));
+  const header = concatBytes(Uint8Array.of(1), prefix, time, seed);
+  const raw = shake256(concatBytes(te.encode("fort:post:indices:v2:"), seed), { dkLen: 1024 });
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const unique = new Set<number>();
+  for (let off = 0; off < raw.length; off += 4) {
+    unique.add(dv.getUint32(off, true) & 0x7fffff);
+    if (unique.size === 32) return { header, seed, indices: [...unique] };
+  }
+  return null;
+}

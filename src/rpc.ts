@@ -402,7 +402,7 @@ export type FaucetTarget =
   | { asset: "FORT" | "FORT_SHIELDED"; address: string }
   | { asset: "FORT" | "FORT_SHIELDED"; shielded_address: ShieldedPaymentAddress };
 export interface FaucetChallenge {
-  /** Only code should appear in fortitude.txt. Never publish claim_token. */
+  /** Put only the code in fortitude.txt or GitHub’s default gistfile1.txt. Never publish claim_token. */
   code: string;
   claim_token: string;
   expires_in: number;
