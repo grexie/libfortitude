@@ -124,8 +124,21 @@ function sigAlgTag(alg: string): number {
   throw new Error(`unknown sig_alg: ${alg}`);
 }
 
-/** Computes canonical `fort:rcpt:v2:` SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()`. */
+/** Match Rust v2 for eventless receipts and v3 for V7 receipt events. */
 export function computeReceiptDigest(r: TxReceipt): Uint8Array {
+  const events = r.events === undefined ? [] : r.events;
+  if (!Array.isArray(events) || events.length > 64 || (events.length && !r.success)) {
+    throw new Error("invalid receipt events");
+  }
+  let remaining = 4096;
+  const records = events.map((record) => {
+    if (!Array.isArray(record) || !record.length || record.length > remaining ||
+        record.some((x) => !Number.isInteger(x) || x < 0 || x > 255)) {
+      throw new Error("invalid receipt event");
+    }
+    remaining -= record.length;
+    return concatBytes(u32le(record.length), new Uint8Array(record));
+  });
   const statusBytes = teRpc.encode(r.status);
   const outBytes = new Uint8Array(r.output);
   const dep = r.deployed_contract
@@ -133,7 +146,7 @@ export function computeReceiptDigest(r: TxReceipt): Uint8Array {
     : new Uint8Array([0]);
   return sha3256(
     concatBytes(
-      RCPT_DOMAIN,
+      events.length ? teRpc.encode("fort:rcpt:v3:") : RCPT_DOMAIN,
       new Uint8Array(r.tx_hash),
       u64le(r.block_height),
       u32le(r.tx_index),
@@ -146,7 +159,8 @@ export function computeReceiptDigest(r: TxReceipt): Uint8Array {
       u128le(BigInt(r.priority_tip)),
       dep,
       u32le(outBytes.length),
-      outBytes
+      outBytes,
+      ...(events.length ? [u32le(events.length), ...records] : [])
     )
   );
 }
@@ -431,6 +445,8 @@ export interface TxReceipt {
   priority_tip: number;
   deployed_contract: string | null;
   output: number[];
+  /** Successful V7 events, omitted for legacy and eventless receipts. */
+  events?: number[][];
 }
 
 export type FaucetTarget =
