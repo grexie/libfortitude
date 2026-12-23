@@ -1,13 +1,13 @@
 # libfortitude
 
-Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...`), Winterfell FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FRC-20 / FIP-4** ABI, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com).
+Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...` / checksummed `forts2:...`), Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FRC-20 / FIP-4** ABI, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com) **v0.5.1**.
 
 ## Features
 
-- **Protocol V5 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Winterfell PQ FRI ZK-STARK proving for private native `FORT` transfers (`forts1:...`) and anonymous `FRC-20` contract calls (`tag32`). Non-anonymous public transactions are disabled at the network level.
-- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and spend keys deterministically from a Passkey's W3C WebAuthn `prf` extension output.
-- **Pinned-Roster Finality Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `verifyReceiptDetailed`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback.
-- **Rate-Limited RPC & Testnet Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc-testnet-v0.1.2.fortitude.grexie.com` (Chain ID `4080`).
+- **Protocol V8 KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`forts2:...` / `forts1:...`) and anonymous `FRC-20` contract calls (`tag32`). Non-anonymous public transactions are disabled at the network level.
+- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8 KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output.
+- **Pinned-Roster Finality & Local Note-Tree Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `verifyReceiptDetailed`, `computeLocalNoteMerklePath`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback, `fort:rcpt:v3:` eventful receipts, and BigInt-safe `u128` RPC JSON parsing.
+- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet.fortitude.grexie.com` (Chain ID `4314`, Protocol V8).
 
 ## Quick Start
 
@@ -15,22 +15,37 @@ Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-D
 import {
   FortitudeRpcClient,
   WebAuthnPrfWallet,
-  getWalletShieldedAddress,
+  encodeShieldedAddressV2,
   initFortZk,
 } from "libfortitude";
 
-// 1. Initialize Winterfell PQ FRI ZK-STARK prover and unlock/create a self-custodial wallet
+// 1. Initialize Plonky3 KoalaBear + Poseidon2 PQ FRI ZK-STARK prover and unlock/create a self-custodial wallet
 await initFortZk();
 const reg = await WebAuthnPrfWallet.createWithPasskey({ userName: "alice" });
 const wallet = reg.wallet ?? await WebAuthnPrfWallet.unlockWithPasskey({
   credentialIdBase64Url: reg.credentialIdBase64Url,
 });
 
-// 2. Connect to Fortitude v0.4.0 Testnet (Chain 4080) & request shielded FORT notes
-const rpc = new FortitudeRpcClient("https://rpc-testnet-v0.1.2.fortitude.grexie.com");
-await rpc.requestFaucet({
+// 2. Connect to Fortitude v0.5.1 Testnet (Chain 4314, Protocol V8)
+const rpc = new FortitudeRpcClient("https://rpc.testnet.fortitude.grexie.com");
+const payAddr = wallet.shieldedPaymentAddress; // canonical KoalaBear ShieldedPaymentAddress
+const forts2 = encodeShieldedAddressV2(payAddr); // checksummed forts2:... address
+
+// 3. 2-Step GitHub Gist Faucet Flow (POST /faucet):
+// Step 1: Request a short-lived claim code & claim token bound to your shielded recipient
+const challenge: any = await rpc.requestFaucet({
   asset: "FORT_SHIELDED",
-  shielded_address: getWalletShieldedAddress(wallet),
+  shielded_address: payAddr,
+  issue_code: true,
+});
+// Publish a single public GitHub Gist containing ONLY `challenge.code` in `fortitude.txt` or `gistfile1.txt`
+
+// Step 2: Submit the claim token and public Gist URL to receive shielded FORT notes
+const drip = await rpc.requestFaucet({
+  asset: "FORT_SHIELDED",
+  shielded_address: payAddr,
+  claim_token: challenge.claim_token,
+  gist_url: "https://gist.github.com/<your-user>/<gist-id>",
 });
 ```
 
@@ -38,16 +53,19 @@ await rpc.requestFaucet({
 
 `mainnetTreasuryRecipient(role)` returns the verified public payment keys and display ID for
 `grexie_treasury`, `ecosystem_grants`, `community_adoption` or `security_research`.
-Use `encodeShieldedAddress(mainnetTreasuryRecipient("grexie_treasury"))` to get a complete
-`forts1:` address. The short display ID cannot receive shielded payments. The lookup
-does not select a network, authorize a release or change the testnet faucet.
+Note that the current `src/FIP-101-treasuries.json` draft pins contain legacy Goldilocks `spend_pk`
+values pending Protocol V8 KoalaBear custody re-derivation; use
+`encodeShieldedAddress(recipient, { allowLegacyGoldilocks: true })` only when inspecting legacy
+draft records, and call `validateKoalaTreasuryRecipient(recipient)` to fail closed unless a
+recipient carries a canonical Protocol V8 KoalaBear `spend_pk`. The short display ID cannot receive
+shielded payments. The lookup does not select a network, authorize a release or change the testnet faucet.
 
 Keep `src/FIP-101-treasuries.json` byte-identical to the core repository's
 `specs/FIP-101-treasuries.json`. Review each role's address digest independently.
 
 ## Live Wallet
 
-Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the production self-custodial multi-chain & Fortitude v0.4.0 shielded ZK-STARK wallet powered by `libfortitude`.
+Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the production self-custodial multi-chain & Fortitude v0.5.1 shielded ZK-STARK wallet powered by `libfortitude`.
 
 ## License
 

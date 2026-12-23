@@ -18,8 +18,10 @@ import {
 import {
   defaultGenesisHash,
   NoteMerklePath,
+  SHIELDED_TREE_DEPTH,
   ShieldedNoteRecord,
   ShieldedTxEnvelope,
+  verifyNoteMerklePath,
 } from "./shielded.js";
 import { decodeFip4String } from "./abi.js";
 import {
@@ -105,9 +107,135 @@ export interface FinalityCertificateJson {
 
 const CKPT_DOMAIN = new TextEncoder().encode("fort:ckpt:v2:");
 const RCPT_DOMAIN = new TextEncoder().encode("fort:rcpt:v2:");
+const RCPT_V3_DOMAIN = new TextEncoder().encode("fort:rcpt:v3:");
 const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
+const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const teRpc = new TextEncoder();
+
+const ALWAYS_QUOTE_INT_KEYS: ReadonlySet<string> = new Set([
+  "balance",
+  "gas_paid",
+  "base_fee_burned",
+  "priority_tip",
+  "priority_tips",
+  "gas_price",
+  "fee",
+  "value",
+  "disclosed_value",
+]);
+
+function isSafeJsonInteger(digits: string): boolean {
+  const neg = digits.startsWith("-");
+  const len = neg ? digits.length - 1 : digits.length;
+  if (len <= 15) return true;
+  const v = BigInt(digits);
+  return v >= -9007199254740991n && v <= 9007199254740991n;
+}
+
+/**
+ * Parses JSON text safely without losing precision on `u128` / large `u64` integer fields (`[LIB-C05]`).
+ * Tokenizes JSON string literals verbatim so string contents are NEVER corrupted, quoting only
+ * unquoted integer values for `u128` fields or integers outside JS `Number.MAX_SAFE_INTEGER`.
+ */
+export function parseJsonSafeBigInt<T = any>(text: string): T {
+  const out: string[] = [];
+  const n = text.length;
+  let i = 0;
+  let pendingKey: string | null = null;
+
+  while (i < n) {
+    const ch = text[i];
+    if (ch === '"') {
+      const start = i;
+      i++;
+      let hasEscape = false;
+      while (i < n) {
+        const c = text[i];
+        if (c === "\\") {
+          hasEscape = true;
+          i += 2;
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      const token = text.slice(start, i);
+      out.push(token);
+      // Peek ahead past whitespace to see if this string is an object property key.
+      let j = i;
+      while (j < n && (text[j] === " " || text[j] === "\t" || text[j] === "\r" || text[j] === "\n")) {
+        j++;
+      }
+      if (j < n && text[j] === ":") {
+        pendingKey = hasEscape ? (JSON.parse(token) as string) : token.slice(1, -1);
+      } else {
+        pendingKey = null;
+      }
+      continue;
+    }
+
+    if (ch === "-" || (ch >= "0" && ch <= "9")) {
+      const start = i;
+      if (ch === "-") i++;
+      while (i < n && text[i] >= "0" && text[i] <= "9") i++;
+      let isFloat = false;
+      if (i < n && text[i] === ".") {
+        isFloat = true;
+        i++;
+        while (i < n && text[i] >= "0" && text[i] <= "9") i++;
+      }
+      if (i < n && (text[i] === "e" || text[i] === "E")) {
+        isFloat = true;
+        i++;
+        if (i < n && (text[i] === "+" || text[i] === "-")) i++;
+        while (i < n && text[i] >= "0" && text[i] <= "9") i++;
+      }
+      const numToken = text.slice(start, i);
+      const key = pendingKey;
+      pendingKey = null;
+      if (
+        !isFloat &&
+        /^-?\d+$/.test(numToken) &&
+        ((key !== null && ALWAYS_QUOTE_INT_KEYS.has(key)) || !isSafeJsonInteger(numToken))
+      ) {
+        out.push(`"${numToken}"`);
+      } else {
+        out.push(numToken);
+      }
+      continue;
+    }
+
+    if (ch === ":" || ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    if (ch === "{" || ch === "[" || ch === "," || ch === "}" || ch === "]") {
+      pendingKey = null;
+      out.push(ch);
+      i++;
+      continue;
+    }
+
+    // Bare literals (true, false, null)
+    const start = i;
+    while (i < n && text[i] >= "a" && text[i] <= "z") i++;
+    if (i > start) {
+      pendingKey = null;
+      out.push(text.slice(start, i));
+    } else {
+      out.push(ch);
+      i++;
+    }
+  }
+
+  return JSON.parse(out.join("")) as T;
+}
 
 function eqBytes(a: number[] | Uint8Array, b: Uint8Array | number[]): boolean {
   if (a.length !== b.length) return false;
@@ -122,31 +250,42 @@ function sigAlgTag(alg: string): number {
   throw new Error(`unknown sig_alg: ${alg}`);
 }
 
-/** Computes canonical `fort:rcpt:v2:` SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()`. */
+/**
+ * Computes canonical SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()` (`[LIB-C04]`):
+ * uses `fort:rcpt:v2:` when `events` is empty/absent, and `fort:rcpt:v3:` with appended
+ * `u32le(events.length) || (u32le(ev.length) || ev)*` when `events.length > 0`.
+ */
 export function computeReceiptDigest(r: TxReceipt): Uint8Array {
   const statusBytes = teRpc.encode(r.status);
   const outBytes = new Uint8Array(r.output);
   const dep = r.deployed_contract
     ? concatBytes(new Uint8Array([1]), decodeFortAddress(r.deployed_contract))
     : new Uint8Array([0]);
-  return sha3256(
-    concatBytes(
-      RCPT_DOMAIN,
-      new Uint8Array(r.tx_hash),
-      u64le(r.block_height),
-      u32le(r.tx_index),
-      new Uint8Array([r.success ? 1 : 0]),
-      u32le(statusBytes.length),
-      statusBytes,
-      u64le(r.fuel_consumed),
-      u128le(BigInt(r.gas_paid)),
-      u128le(BigInt(r.base_fee_burned)),
-      u128le(BigInt(r.priority_tip)),
-      dep,
-      u32le(outBytes.length),
-      outBytes
-    )
-  );
+  const hasEvents = Array.isArray(r.events) && r.events.length > 0;
+  const parts: Uint8Array[] = [
+    hasEvents ? RCPT_V3_DOMAIN : RCPT_DOMAIN,
+    new Uint8Array(r.tx_hash),
+    u64le(r.block_height),
+    u32le(r.tx_index),
+    new Uint8Array([r.success ? 1 : 0]),
+    u32le(statusBytes.length),
+    statusBytes,
+    u64le(r.fuel_consumed),
+    u128le(BigInt(r.gas_paid)),
+    u128le(BigInt(r.base_fee_burned)),
+    u128le(BigInt(r.priority_tip)),
+    dep,
+    u32le(outBytes.length),
+    outBytes,
+  ];
+  if (hasEvents) {
+    parts.push(u32le(r.events!.length));
+    for (const ev of r.events!) {
+      const evBytes = new Uint8Array(ev);
+      parts.push(u32le(evBytes.length), evBytes);
+    }
+  }
+  return sha3256(concatBytes(...parts));
 }
 
 /** Computes canonical `fort:list:v1:` SHA3-256 root matching `fort-node::compute_list_root()`. */
@@ -318,9 +457,11 @@ export async function verifyReceiptAgainstCertificate(
 }
 
 /**
- * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`):
- * verifies each ML-DSA-65 attestation over `fort:ckpt:v2:`, checks `deriveFortAddress(pubkey) === validator`,
- * checks membership in `trustedValidators`, and requires `>= minQuorum` distinct agreeing signers.
+ * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`, `[LIB-H09]`):
+ * requires non-empty `trustedValidators` (`trustedSet.size >= minQuorum && minQuorum > 0`),
+ * enforces unified `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`, consistent
+ * `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
+ * and ML-DSA-65 signatures over `fort:ckpt:v2:` for `>= minQuorum` distinct agreeing signers.
  */
 export function verifyFinalityCertificate(
   cert: FinalityCertificateJson,
@@ -328,55 +469,101 @@ export function verifyFinalityCertificate(
   trustedValidators: string[],
   minQuorum = 2
 ): boolean {
-  if (!cert || cert.chain_id !== expectedChainId || minQuorum <= 0) return false;
+  if (
+    !cert ||
+    cert.chain_id !== expectedChainId ||
+    !Number.isInteger(minQuorum) ||
+    minQuorum <= 0
+  ) {
+    return false;
+  }
+  const trustedSet = new Set(trustedValidators);
+  if (trustedSet.size < minQuorum) return false;
+  if (
+    !cert.roots ||
+    cert.genesis_hash?.length !== 32 ||
+    cert.block_hash?.length !== 32 ||
+    cert.manifest_hash?.length !== 32 ||
+    cert.roots.state_root?.length !== 32 ||
+    cert.roots.accounts_root?.length !== 32 ||
+    cert.roots.note_root?.length !== 32 ||
+    cert.roots.nullifier_root?.length !== 32
+  ) {
+    return false;
+  }
   const expectedGenesis = defaultGenesisHash(expectedChainId);
   if (!eqBytes(cert.genesis_hash, expectedGenesis)) return false;
-  const trustedSet = new Set(trustedValidators);
+
+  const expectedStateRoot = sha3256(
+    concatBytes(
+      STATE_ROOT_DOMAIN,
+      new Uint8Array(cert.roots.accounts_root),
+      new Uint8Array(cert.roots.note_root),
+      new Uint8Array(cert.roots.nullifier_root)
+    )
+  );
+  if (!eqBytes(cert.roots.state_root, expectedStateRoot)) return false;
+
   const distinct = new Set<string>();
+  let expectedProtocolVersion: number | null = null;
   for (const att of cert.attestations || []) {
-    if (
-      att.chain_id !== expectedChainId ||
-      att.height !== cert.height ||
-      !eqBytes(att.genesis_hash, expectedGenesis) ||
-      !eqBytes(att.block_hash, cert.block_hash) ||
-      !eqBytes(att.manifest_hash, cert.manifest_hash) ||
-      !eqBytes(att.roots.state_root, cert.roots.state_root) ||
-      !eqBytes(att.roots.accounts_root, cert.roots.accounts_root) ||
-      !eqBytes(att.roots.note_root, cert.roots.note_root) ||
-      !eqBytes(att.roots.nullifier_root, cert.roots.nullifier_root)
-    ) {
+    try {
+      if (
+        !att ||
+        !att.roots ||
+        att.chain_id !== expectedChainId ||
+        att.height !== cert.height ||
+        !Number.isInteger(att.protocol_version) ||
+        att.protocol_version <= 0 ||
+        !eqBytes(att.genesis_hash, expectedGenesis) ||
+        !eqBytes(att.block_hash, cert.block_hash) ||
+        !eqBytes(att.manifest_hash, cert.manifest_hash) ||
+        !eqBytes(att.roots.state_root, cert.roots.state_root) ||
+        !eqBytes(att.roots.accounts_root, cert.roots.accounts_root) ||
+        !eqBytes(att.roots.note_root, cert.roots.note_root) ||
+        !eqBytes(att.roots.nullifier_root, cert.roots.nullifier_root)
+      ) {
+        return false;
+      }
+      if (expectedProtocolVersion === null) {
+        expectedProtocolVersion = att.protocol_version;
+      } else if (att.protocol_version !== expectedProtocolVersion) {
+        return false;
+      }
+      if (att.sig_alg !== "MlDsa65") return false;
+      if (!trustedSet.has(att.validator)) return false;
+      const pk = new Uint8Array(att.pubkey);
+      const sig = new Uint8Array(att.signature);
+      if (deriveFortAddress(pk) !== att.validator) return false;
+      const digest = sha3256(
+        concatBytes(
+          CKPT_DOMAIN,
+          u64le(att.chain_id),
+          new Uint8Array(att.genesis_hash),
+          u32le(att.protocol_version),
+          u64le(att.height),
+          u64le(att.timestamp_ms),
+          new Uint8Array(att.block_hash),
+          new Uint8Array(att.roots.state_root),
+          new Uint8Array(att.roots.accounts_root),
+          new Uint8Array(att.roots.note_root),
+          new Uint8Array(att.roots.nullifier_root),
+          new Uint8Array(att.manifest_hash),
+          decodeFortAddress(att.validator)
+        )
+      );
+      if (!verifyMlDsa65(pk, digest, sig)) return false;
+      distinct.add(att.validator);
+    } catch {
       return false;
     }
-    if (trustedSet.size > 0 && !trustedSet.has(att.validator)) return false;
-    const pk = new Uint8Array(att.pubkey);
-    const sig = new Uint8Array(att.signature);
-    if (deriveFortAddress(pk) !== att.validator) return false;
-    const digest = sha3256(
-      concatBytes(
-        CKPT_DOMAIN,
-        u64le(att.chain_id),
-        new Uint8Array(att.genesis_hash),
-        u32le(att.protocol_version),
-        u64le(att.height),
-        u64le(att.timestamp_ms),
-        new Uint8Array(att.block_hash),
-        new Uint8Array(att.roots.state_root),
-        new Uint8Array(att.roots.accounts_root),
-        new Uint8Array(att.roots.note_root),
-        new Uint8Array(att.roots.nullifier_root),
-        new Uint8Array(att.manifest_hash),
-        decodeFortAddress(att.validator)
-      )
-    );
-    if (!verifyMlDsa65(pk, digest, sig)) return false;
-    distinct.add(att.validator);
   }
   return distinct.size >= minQuorum;
 }
 
 export interface AccountState {
   nonce: number;
-  balance: number | string;
+  balance: bigint | string | number;
   code_hash: number[] | null;
   storage_root: number[];
 }
@@ -388,11 +575,12 @@ export interface TxReceipt {
   success: boolean;
   status: string;
   fuel_consumed: number;
-  gas_paid: number;
-  base_fee_burned: number;
-  priority_tip: number;
+  gas_paid: bigint | string | number;
+  base_fee_burned: bigint | string | number;
+  priority_tip: bigint | string | number;
   deployed_contract: string | null;
   output: number[];
+  events?: number[][];
 }
 
 export interface FaucetInfo {
@@ -477,7 +665,7 @@ export class FortitudeRpcClient {
   private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers(), signal });
     await checkResponse(res, path);
-    return await res.json() as T;
+    return parseJsonSafeBigInt<T>(await res.text());
   }
 
   private async post<T>(path: string, body: unknown): Promise<T> {
@@ -487,7 +675,22 @@ export class FortitudeRpcClient {
       body: stringifyJsonWithBigInt(body),
     });
     await checkResponse(res, path);
-    return await res.json() as T;
+    return parseJsonSafeBigInt<T>(await res.text());
+  }
+
+  private static validateNonNegInt(value: number, name: string): string {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new RangeError(`${name} must be a non-negative safe integer`);
+    }
+    return encodeURIComponent(String(value));
+  }
+
+  private static validateHexPathParam(hex: string, name: string): string {
+    const clean = hex.trim().replace(/^0x/i, "");
+    if (!clean || !/^[0-9a-fA-F]+$/.test(clean) || clean.length % 2 !== 0) {
+      throw new Error(`invalid hex parameter for ${name}`);
+    }
+    return encodeURIComponent(clean);
   }
 
   getHealth(): Promise<{ ok: boolean; service: string; version?: string }> {
@@ -498,32 +701,29 @@ export class FortitudeRpcClient {
     return this.get("/status");
   }
 
-  async getAccount(address: string): Promise<AccountState> {
-    const path = `/account/${encodeURIComponent(address)}`;
-    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers() });
-    await checkResponse(res, path);
-    const text = await res.text();
-    // Quote large u128 `balance` integers before JSON.parse so 18-decimal FORT balances never lose precision!
-    const safeText = text.replace(/"balance"\s*:\s*(\d+)/g, '"balance":"$1"');
-    const data = JSON.parse(safeText);
-    return data as AccountState;
+  getAccount(address: string): Promise<AccountState> {
+    return this.get(`/account/${encodeURIComponent(address)}`);
   }
 
   getBlock(height: number, opts: { witnesses?: boolean } = {}): Promise<any> {
+    const h = FortitudeRpcClient.validateNonNegInt(height, "height");
     const qs = opts.witnesses === false ? "?witnesses=false" : "";
-    return this.get(`/block/${height}${qs}`);
+    return this.get(`/block/${h}${qs}`);
   }
 
   getBlockHeader(height: number): Promise<any> {
-    return this.get(`/block-header/${height}`);
+    const h = FortitudeRpcClient.validateNonNegInt(height, "height");
+    return this.get(`/block-header/${h}`);
   }
 
   getReceipt(txHashHex: string, signal?: AbortSignal): Promise<TxReceipt> {
-    return this.get(`/receipt/${txHashHex.replace(/^0x/, "")}`, signal);
+    const h = FortitudeRpcClient.validateHexPathParam(txHashHex, "txHashHex");
+    return this.get(`/receipt/${h}`, signal);
   }
 
   getTxStatus(txHashHex: string): Promise<{ status: "finalized" | "included" | "failed" | "pending" | "history_syncing" | "unknown"; receipt?: TxReceipt; history_synced_floor?: number }> {
-    return this.get(`/tx-status/${txHashHex.replace(/^0x/, "")}`);
+    const h = FortitudeRpcClient.validateHexPathParam(txHashHex, "txHashHex");
+    return this.get(`/tx-status/${h}`);
   }
 
   /** Polls until a submitted transaction has an included/finalized/failed receipt (`[P1-06]`). */
@@ -571,8 +771,9 @@ export class FortitudeRpcClient {
   }
 
   async getStorage(contractAddress: string, keyHex: string): Promise<Uint8Array | null> {
+    const k = FortitudeRpcClient.validateHexPathParam(keyHex, "keyHex");
     const res = await this.get<{ value_hex: string | null }>(
-      `/storage/${encodeURIComponent(contractAddress)}/${keyHex.replace(/^0x/, "")}`
+      `/storage/${encodeURIComponent(contractAddress)}/${k}`
     );
     return res.value_hex ? hexToBytes(res.value_hex) : null;
   }
@@ -634,13 +835,20 @@ export class FortitudeRpcClient {
         if (result.status === "rejected") throw result.reason;
         return result.value;
       });
+      let totalSupply: bigint;
+      if (supB.length === 32) {
+        totalSupply = decodeU256Le(supB);
+      } else if (supB.length === 16) {
+        totalSupply = decodeU128Le(supB);
+      } else {
+        throw new Error(`unsupported FRC-20 totalSupply return length: ${supB.length}`);
+      }
       return {
         name: decodeFip4String(nameB).value,
         symbol: decodeFip4String(symB).value,
         decimals: decB.length > 0 ? decB[0] : 18,
         iconUrl: decodeFip4String(iconB).value,
-        totalSupply:
-          supB.length === 32 ? decodeU256Le(supB) : supB.length === 16 ? decodeU128Le(supB) : 0n,
+        totalSupply,
       };
     } catch (e) {
       if (requiresBackoff(e)) throw e;
@@ -652,17 +860,22 @@ export class FortitudeRpcClient {
         this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:icon")),
         this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:supply")),
       ]);
+      let totalSupply: bigint;
+      if (supB === null) {
+        totalSupply = 0n;
+      } else if (supB.length === 32) {
+        totalSupply = decodeU256Le(supB);
+      } else if (supB.length === 16) {
+        totalSupply = decodeU128Le(supB);
+      } else {
+        throw new Error(`unsupported FRC-20 storage totalSupply width: ${supB.length}`);
+      }
       return {
         name: nameB ? td.decode(nameB) : "",
         symbol: symB ? td.decode(symB) : "",
         decimals: decB && decB.length > 0 ? decB[0] : 18,
         iconUrl: iconB ? td.decode(iconB) : "",
-        totalSupply:
-          supB && supB.length === 32
-            ? decodeU256Le(supB)
-            : supB && supB.length === 16
-            ? decodeU128Le(supB)
-            : 0n,
+        totalSupply,
       };
     }
   }
@@ -673,27 +886,76 @@ export class FortitudeRpcClient {
   }
 
   listNotes(opts: { from?: number; limit?: number; compact?: boolean } = {}): Promise<ShieldedNoteRecord[]> {
-    const from = opts.from ?? 0;
-    const limit = opts.limit ?? 100;
+    const from = FortitudeRpcClient.validateNonNegInt(opts.from ?? 0, "from");
+    const limit = FortitudeRpcClient.validateNonNegInt(opts.limit ?? 100, "limit");
     const compact = opts.compact ? "&compact=1" : "";
     return this.get(`/notes?from=${from}&limit=${limit}${compact}`);
   }
 
-  getNoteMerklePath(leafIndex: number): Promise<{ note_root: string; path: NoteMerklePath }> {
-    return this.get(`/note-path/${leafIndex}`);
+  /**
+   * Fetches a shielded note's depth-20 Merkle path from the RPC.
+   * When `opts.expectedNoteRoot` is supplied, verifies `res.note_root` matches it (and when
+   * `opts.commitment` is also supplied, cryptographically verifies the full KoalaBear Poseidon2
+   * Merkle path against `expectedNoteRoot`) (`[LIB-H09]`).
+   */
+  async getNoteMerklePath(
+    leafIndex: number,
+    opts?: {
+      expectedNoteRoot?: Uint8Array | string;
+      commitment?: Uint8Array | string;
+    }
+  ): Promise<{ note_root: string; path: NoteMerklePath }> {
+    const idx = FortitudeRpcClient.validateNonNegInt(leafIndex, "leafIndex");
+    const res = await this.get<{ note_root: string; path: NoteMerklePath }>(`/note-path/${idx}`);
+    if (!res?.path || res.path.leaf_index !== leafIndex || res.path.siblings?.length !== SHIELDED_TREE_DEPTH) {
+      throw new Error(`malformed note Merkle path for leafIndex ${leafIndex}`);
+    }
+    for (let lvl = 0; lvl < SHIELDED_TREE_DEPTH; lvl++) {
+      const [isRight, sib] = res.path.siblings[lvl];
+      if (isRight !== (((leafIndex >>> lvl) & 1) === 0) || sib.length !== 32) {
+        throw new Error(`invalid Merkle path step at level ${lvl} for leafIndex ${leafIndex}`);
+      }
+    }
+    if (opts?.expectedNoteRoot !== undefined) {
+      const expectedRootBytes =
+        typeof opts.expectedNoteRoot === "string"
+          ? hexToBytes(opts.expectedNoteRoot)
+          : opts.expectedNoteRoot;
+      if (expectedRootBytes.length !== 32) {
+        throw new Error("expectedNoteRoot must be 32 bytes");
+      }
+      const actualRootBytes = hexToBytes(res.note_root);
+      if (!eqBytes(actualRootBytes, expectedRootBytes)) {
+        throw new Error(
+          `RPC note_root ${res.note_root} does not match certified note_root ${bytesToHex(expectedRootBytes)}`
+        );
+      }
+      if (opts.commitment !== undefined) {
+        const cmBytes =
+          typeof opts.commitment === "string" ? hexToBytes(opts.commitment) : opts.commitment;
+        if (!verifyNoteMerklePath(cmBytes, res.path, expectedRootBytes)) {
+          throw new Error(`RPC note Merkle path for leaf ${leafIndex} failed KoalaBear Poseidon2 verification against certified note_root`);
+        }
+      }
+    }
+    return res;
   }
 
   isNullifierSpent(nullifierHex: string): Promise<{ nullifier: string; spent: boolean }> {
-    return this.get(`/nullifier/${encodeURIComponent(nullifierHex.replace(/^0x/, ""))}`);
+    const nf = FortitudeRpcClient.validateHexPathParam(nullifierHex, "nullifierHex");
+    return this.get(`/nullifier/${nf}`);
   }
 
   getFinalityCertificate(height?: number): Promise<FinalityCertificateJson> {
-    return height === undefined ? this.get("/finality/latest") : this.get(`/finality/${height}`);
+    if (height === undefined) return this.get("/finality/latest");
+    const h = FortitudeRpcClient.validateNonNegInt(height, "height");
+    return this.get(`/finality/${h}`);
   }
 
   /** Fetches the nearest persisted `FinalityCertificate` at or above `minHeight` (`[P1-06]`). */
   getNearestFinalityCertificate(minHeight: number): Promise<FinalityCertificateJson> {
-    return this.get(`/finality/at/${minHeight}`);
+    const h = FortitudeRpcClient.validateNonNegInt(minHeight, "minHeight");
+    return this.get(`/finality/at/${h}`);
   }
 
   submitTx(
@@ -711,6 +973,9 @@ export class FortitudeRpcClient {
     address?: string;
     owner_tag_hex?: string;
     shielded_address?: ShieldedPaymentAddress;
+    issue_code?: boolean;
+    claim_token?: string;
+    gist_url?: string;
   }): Promise<FaucetDripResponse> {
     return this.post("/faucet", req);
   }

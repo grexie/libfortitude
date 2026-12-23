@@ -14,9 +14,8 @@
 import {
   bytesToHex,
   concatBytes,
-  deriveCallerTag,
+  decodeFortAddress,
   deriveFortAddress,
-  deriveSpendPk,
   FortKemKeypair,
   FortKeypair,
   mlDsa65FromSeed,
@@ -27,6 +26,7 @@ import {
   TxEnvelope,
   u32le,
 } from "./crypto.js";
+import { isFortZkReady, zkCallerTag, zkDeriveSpendPk } from "./shielded.js";
 
 /** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 (`[P1-08]`). */
 export const WEBAUTHN_PRF_DERIVATION_VERSION = "v1" as const;
@@ -74,8 +74,8 @@ export class WebAuthnPrfWallet {
   public readonly identity: FortKeypair;
   public readonly viewing: FortKemKeypair;
   public readonly spendKey: Uint8Array;
-  public readonly spendPk: Uint8Array;
   public readonly credentialId?: string;
+  private isZeroized = false;
 
   private constructor(
     accountIndex: number,
@@ -88,18 +88,23 @@ export class WebAuthnPrfWallet {
     this.identity = identity;
     this.viewing = viewing;
     this.spendKey = spendKey;
-    this.spendPk = deriveSpendPk(spendKey);
     this.credentialId = credentialId;
   }
 
-  /** Derives a complete post-quantum Fortitude wallet from a 32-byte master/PRF secret. */
+  /** Derives a complete post-quantum Fortitude wallet from an exact 32-byte non-zero master/PRF secret. */
   static fromMasterSecret(
     prfSecret32: Uint8Array,
     accountIndex = 0,
     credentialId?: string
   ): WebAuthnPrfWallet {
-    if (prfSecret32.length < 32) {
-      throw new Error("master/PRF secret must be at least 32 bytes");
+    if (!Number.isInteger(accountIndex) || accountIndex < 0 || accountIndex > 0xffffffff) {
+      throw new RangeError("accountIndex must be an integer in 0..=0xffffffff");
+    }
+    if (!(prfSecret32 instanceof Uint8Array) || prfSecret32.length !== 32) {
+      throw new Error("master/PRF secret must be exactly 32 bytes");
+    }
+    if (prfSecret32.every((b) => b === 0)) {
+      throw new Error("master/PRF secret must not be all-zero");
     }
     const idx = u32le(accountIndex);
     const idSeed = shake256Xof(concatBytes(DERIV_IDENTITY_DOMAIN, prfSecret32, idx), 32);
@@ -237,42 +242,92 @@ export class WebAuthnPrfWallet {
     );
   }
 
+  /** Throws if `zeroize()` has already been called on this wallet (`[LIB-M02]`). */
+  assertNotZeroized(): void {
+    if (this.isZeroized) {
+      throw new Error("WebAuthnPrfWallet has been zeroized; unlock again before signing or key access");
+    }
+  }
+
+  /** Returns true once `zeroize()` has wiped this wallet's secret material. */
+  get zeroized(): boolean {
+    return this.isZeroized;
+  }
+
   get address(): string {
+    this.assertNotZeroized();
     return this.identity.address;
   }
 
   get addressHex(): string {
+    this.assertNotZeroized();
     return bytesToHex(this.identity.addressBytes);
   }
 
-  /** Shareable ShieldedPaymentAddress JSON (safe to share for receiving unlinkable shielded FORT). */
+  /**
+   * Canonical Protocol V8 KoalaBear + Poseidon2 32-byte spend public key (`[LIB-C03]`).
+   * Requires `await initFortZk()` before access.
+   */
+  get spendPk(): Uint8Array {
+    this.assertNotZeroized();
+    if (!isFortZkReady()) {
+      throw new Error(
+        "fort-zk Wasm module not initialized; await initFortZk() before deriving KoalaBear spendPk"
+      );
+    }
+    return zkDeriveSpendPk(this.spendKey);
+  }
+
+  /**
+   * Shareable Protocol V8 KoalaBear `ShieldedPaymentAddress` JSON (safe to share for receiving
+   * unlinkable shielded FORT; matches `getWalletShieldedAddress(wallet)`).
+   * Requires `await initFortZk()` before access (`[LIB-C03]`).
+   */
   get shieldedPaymentAddress(): ShieldedPaymentAddress {
-    const combined = new Uint8Array(this.spendPk.length + this.viewing.encapsulationKey.length);
-    combined.set(this.spendPk, 0);
-    combined.set(this.viewing.encapsulationKey, this.spendPk.length);
+    this.assertNotZeroized();
+    if (!isFortZkReady()) {
+      throw new Error(
+        "fort-zk Wasm module not initialized; await initFortZk() before reading wallet.shieldedPaymentAddress"
+      );
+    }
+    const spk = zkDeriveSpendPk(this.spendKey);
+    const ek = this.viewing.encapsulationKey;
     return {
-      display_id: deriveFortAddress(combined),
-      spend_pk: Array.from(this.spendPk),
-      viewing_ek: Array.from(this.viewing.encapsulationKey),
+      display_id: deriveFortAddress(concatBytes(spk, ek)),
+      spend_pk: Array.from(spk),
+      viewing_ek: Array.from(ek),
     };
   }
 
-  /** Derives an anonymous 32-byte `caller-tag` / FIR1 `owner_tag` for a contract (never leaks `fort1...`). */
+  /**
+   * Derives a STARK-provable Protocol V8 KoalaBear Poseidon2 anonymous 32-byte `caller-tag` /
+   * `owner_tag` for a contract (never leaks `fort1...`; matches `getWalletShieldedContractTag()`).
+   * Requires `await initFortZk()` before access (`[LIB-C03]`).
+   */
   deriveContractTag(contractAddress: string, ephemeralSalt?: Uint8Array): Uint8Array {
-    return deriveCallerTag(this.spendKey, contractAddress, ephemeralSalt);
+    this.assertNotZeroized();
+    if (!isFortZkReady()) {
+      throw new Error(
+        "fort-zk Wasm module not initialized; await initFortZk() before calling wallet.deriveContractTag()"
+      );
+    }
+    return zkCallerTag(this.spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
   }
 
   /** Signs a transparent `TxBody` using the wallet's ML-DSA-65 identity key. */
   signPublicTx(body: TxBody): TxEnvelope {
+    this.assertNotZeroized();
     return signPublicTx(body, this.identity);
   }
 
   /**
-   * Best-effort in-place zeroization of active secret `Uint8Array` buffers (`[P1-08]`).
+   * Best-effort in-place zeroization of active secret `Uint8Array` buffers (`[P1-08]`, `[LIB-M02]`).
+   * Subsequent signing or key-access operations on this instance throw.
    * Note: JavaScript runtimes and garbage collectors cannot guarantee immediate erasure of
    * transient copies outside typed arrays; treat this as defense-in-depth on wallet lock.
    */
   zeroize(): void {
+    this.isZeroized = true;
     this.identity.seed.fill(0);
     this.identity.secretKey.fill(0);
     this.viewing.seed.fill(0);

@@ -24,8 +24,9 @@ export function bytesToHex(bytes: Uint8Array): string {
 }
 
 export function hexToBytes(hex: string): Uint8Array {
-  const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
+  const clean = hex.startsWith("0x") || hex.startsWith("0X") ? hex.slice(2) : hex;
   if (clean.length % 2 !== 0) throw new Error("invalid hex string length");
+  if (!/^[0-9a-fA-F]*$/.test(clean)) throw new Error("invalid hex characters");
   const out = new Uint8Array(clean.length / 2);
   for (let i = 0; i < out.length; i++) {
     out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
@@ -45,14 +46,24 @@ export function concatBytes(...chunks: Uint8Array[]): Uint8Array {
 }
 
 export function u32le(n: number): Uint8Array {
+  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+    throw new Error("u32 out of range");
+  }
   const b = new Uint8Array(4);
-  new DataView(b.buffer).setUint32(0, n >>> 0, true);
+  new DataView(b.buffer).setUint32(0, n, true);
   return b;
 }
 
 export function u64le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && (!Number.isSafeInteger(n) || n < 0)) {
+    throw new Error("u64 out of range");
+  }
+  const v = BigInt(n);
+  if (v < 0n || v > 0xffffffffffffffffn) {
+    throw new Error("u64 out of range");
+  }
   const b = new Uint8Array(8);
-  new DataView(b.buffer).setBigUint64(0, BigInt(n), true);
+  new DataView(b.buffer).setBigUint64(0, v, true);
   return b;
 }
 
@@ -115,11 +126,13 @@ export function decodeI256Le(bytes: Uint8Array): bigint {
  * (preserves full 18-decimal `u128`/`uint256` precision above `Number.MAX_SAFE_INTEGER`).
  */
 export function stringifyJsonWithBigInt(value: unknown): string {
-  const SENTINEL = "__FORT_BIGINT__";
+  const nonce = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(nonce);
+  const sentinel = `__FORT_BIGINT_${bytesToHex(nonce)}__`;
   const raw = JSON.stringify(value, (_k, v) =>
-    typeof v === "bigint" ? `${SENTINEL}${v.toString()}${SENTINEL}` : v
+    typeof v === "bigint" ? `${sentinel}${v.toString()}${sentinel}` : v
   );
-  return raw.replace(new RegExp(`"${SENTINEL}(-?\\d+)${SENTINEL}"`, "g"), "$1");
+  return raw.replace(new RegExp(`"${sentinel}(-?\\d+)${sentinel}"`, "g"), "$1");
 }
 
 export function sha3256(data: Uint8Array): Uint8Array {
@@ -156,10 +169,15 @@ export function encodeFortAddress(addrBytes: Uint8Array): string {
   return bech32m.encode(FORT_ADDRESS_HRP, bech32m.toWords(addrBytes));
 }
 
-/** Decodes a `fort1...` Bech32m or 64-char hex address into 32 raw bytes. */
+/** Decodes a `fort1...` / `FORT1...` Bech32m or 64-char hex address into 32 raw bytes. */
 export function decodeFortAddress(address: string): Uint8Array {
-  if (address.startsWith("fort1")) {
-    const decoded = bech32m.decode(address as `${string}1${string}`);
+  const trimmed = address.trim();
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith(`${FORT_ADDRESS_HRP}1`)) {
+    if (trimmed !== lower && trimmed !== trimmed.toUpperCase()) {
+      throw new Error("mixed-case Bech32m Fortitude address is invalid");
+    }
+    const decoded = bech32m.decode(lower as `${string}1${string}`);
     if (decoded.prefix !== FORT_ADDRESS_HRP) {
       throw new Error(`unexpected HRP ${decoded.prefix}`);
     }
@@ -167,7 +185,7 @@ export function decodeFortAddress(address: string): Uint8Array {
     if (bytes.length !== 32) throw new Error("invalid Fortitude address byte length");
     return bytes;
   }
-  const raw = hexToBytes(address);
+  const raw = hexToBytes(trimmed);
   if (raw.length !== 32) throw new Error("invalid hex address length");
   return raw;
 }
@@ -176,6 +194,11 @@ export function deriveFortAddress(pubkey: Uint8Array): string {
   return encodeFortAddress(deriveAddressBytes(pubkey));
 }
 
+/**
+ * @deprecated Legacy SHA3-256 spend public key derivation — INCOMPATIBLE with Protocol V8
+ * KoalaBear + Poseidon2 shielded notes. Use `zkDeriveSpendPk()` / `wallet.shieldedPaymentAddress`
+ * (or `getWalletShieldedAddress(wallet)`) instead (`[LIB-C03]`).
+ */
 export function deriveSpendPk(spendKey: Uint8Array): Uint8Array {
   return sha3_256(concatBytes(SPEND_PK_DOMAIN, spendKey));
 }
@@ -226,10 +249,19 @@ export function signMlDsa65(secretKey: Uint8Array, msg: Uint8Array): Uint8Array 
 }
 
 export function verifyMlDsa65(publicKey: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean {
-  const framed = getMessage(msg, FORT_SIG_CONTEXT);
-  return ml_dsa65.internal.verify(publicKey, framed, sig);
+  try {
+    const framed = getMessage(msg, FORT_SIG_CONTEXT);
+    return ml_dsa65.internal.verify(publicKey, framed, sig);
+  } catch {
+    return false;
+  }
 }
 
+/**
+ * @deprecated Legacy SHA3-256 caller tag derivation — INCOMPATIBLE with Protocol V8
+ * KoalaBear + Poseidon2 STARK-provable contract tags. Use `zkCallerTag()` /
+ * `wallet.deriveContractTag()` (or `getWalletShieldedContractTag()`) instead (`[LIB-C03]`).
+ */
 export function deriveCallerTag(
   spendKey: Uint8Array,
   contractAddress: string,
@@ -317,13 +349,21 @@ export function hashPublicTxBody(body: TxBody): Uint8Array {
 
 /** Builds and signs a canonical v3 sender-bound ML-DSA-65 `TxEnvelope` ready for `POST /tx`. */
 export function signPublicTx(body: TxBody, keypair: FortKeypair): TxEnvelope {
+  if (body.kind.Public.sender !== undefined) {
+    const suppliedBytes = decodeFortAddress(body.kind.Public.sender);
+    if (bytesToHex(suppliedBytes) !== bytesToHex(keypair.addressBytes)) {
+      throw new Error(
+        `signPublicTx sender mismatch: body sender ${body.kind.Public.sender} !== keypair address ${keypair.address}`
+      );
+    }
+  }
   const boundBody: TxBody = {
     ...body,
     gas_price: BigInt(body.gas_price),
     kind: {
       Public: {
         ...body.kind.Public,
-        sender: body.kind.Public.sender ?? keypair.address,
+        sender: keypair.address,
         value: BigInt(body.kind.Public.value),
       },
     },

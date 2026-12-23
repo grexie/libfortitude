@@ -41,6 +41,9 @@ export function encodeFip4String(value: string): Uint8Array {
 }
 
 export function decodeFip4String(bytes: Uint8Array, offset = 0): { value: string; nextOffset: number } {
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error("FIP-4 string offset must be a non-negative safe integer");
+  }
   if (offset + 2 > bytes.length) throw new Error("truncated FIP-4 string length");
   const len = new DataView(bytes.buffer, bytes.byteOffset + offset, 2).getUint16(0, true);
   const start = offset + 2;
@@ -58,6 +61,12 @@ export function encodeSupportsInterface(interfaceId: Uint8Array): Uint8Array {
 
 /** Formats an integer base-unit `bigint` as a decimal string (e.g. 18 decimals for FORT & tFRC20). */
 export function formatUnits(raw: bigint, decimals = 18, maxFrac = 6): string {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+    throw new RangeError("decimals must be an integer in 0..=255");
+  }
+  if (!Number.isInteger(maxFrac) || maxFrac < 0) {
+    throw new RangeError("maxFrac must be a non-negative integer");
+  }
   const neg = raw < 0n;
   const abs = neg ? -raw : raw;
   const base = 10n ** BigInt(decimals);
@@ -79,6 +88,9 @@ export function formatUnits(raw: bigint, decimals = 18, maxFrac = 6): string {
  * Strictly rejects commas and ambiguous locale separators (e.g. `"1,5"`) to prevent 10x input errors (`[P1-09]`).
  */
 export function parseUnits(input: string, decimals = 18): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 255) {
+    throw new RangeError("decimals must be an integer in 0..=255");
+  }
   const clean = String(input || "").trim();
   if (clean.includes(",")) {
     throw new Error(

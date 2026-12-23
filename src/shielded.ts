@@ -36,11 +36,13 @@ export const KOALA_PRIME = 0x7f000001;
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
 const ACL_DOMAIN = te.encode("fort:tx:acl:v1:");
+const ENC_NOTE_SINGLE_DOMAIN = te.encode("fort:enc-note:v1:");
 const ENC_NOTES_HASH_DOMAIN = te.encode("fort:enc-notes:v1:");
 const ETAG_DOMAIN = te.encode("fort:etag:v1:");
 const ENC_KEY_DOMAIN = te.encode("fort:enc:v1:");
 const MAC_DOMAIN = te.encode("fort:mac:v1:");
 const PROOF_CHALLENGE_DOMAIN = te.encode("fort:zk:fs:v2:");
+const FORTS2_CHECKSUM_DOMAIN = te.encode("fort:forts2:v1:");
 
 export interface EncryptedNote {
   kem_ciphertext: number[];
@@ -186,7 +188,10 @@ export async function initFortZk(
       const { instance } = await WebAssembly.instantiate(bytes, {});
       zkExports = instance.exports as unknown as FortZkExports;
       return zkExports;
-    })();
+    })().catch((err) => {
+      zkInitPromise = null;
+      throw err;
+    });
   }
   await zkInitPromise;
 }
@@ -202,18 +207,27 @@ function callZkJson(fnName: "fort_zk_hash_op" | "fort_zk_prove", payload: unknow
   const reqBytes = te.encode(JSON.stringify(payload));
   const inPtr = zkExports.fort_zk_alloc(reqBytes.length);
   new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).set(reqBytes);
+  let outPtr = 0;
+  let outLen = 0;
   try {
-    const outLen = zkExports[fnName](inPtr, reqBytes.length);
-    const outPtr = zkExports.fort_zk_out_ptr();
+    outLen = zkExports[fnName](inPtr, reqBytes.length);
+    outPtr = zkExports.fort_zk_out_ptr();
     const outBytes = new Uint8Array(zkExports.memory.buffer, outPtr, outLen).slice();
-    zkExports.fort_zk_dealloc(outPtr, outLen);
     const resp = JSON.parse(new TextDecoder().decode(outBytes));
     if (!resp.ok) {
       throw new Error(resp.error || `fort-zk ${fnName} failed`);
     }
     return resp;
   } finally {
-    zkExports.fort_zk_dealloc(inPtr, reqBytes.length);
+    reqBytes.fill(0);
+    if (inPtr !== 0 && reqBytes.length > 0) {
+      new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).fill(0);
+      zkExports.fort_zk_dealloc(inPtr, reqBytes.length);
+    }
+    if (outPtr !== 0 && outLen > 0) {
+      new Uint8Array(zkExports.memory.buffer, outPtr, outLen).fill(0);
+      zkExports.fort_zk_dealloc(outPtr, outLen);
+    }
   }
 }
 
@@ -331,14 +345,31 @@ export function isCanonicalKoalaSpendPk(spk: Uint8Array): boolean {
   return true;
 }
 
-function checkedAddress(spend: unknown, viewing: unknown, supplied?: unknown): ShieldedPaymentAddress {
+export interface ShieldedAddressOptions {
+  /**
+   * Opt-in ONLY for reading/encoding legacy FIP-101 draft records or Chain 4080 Goldilocks archives.
+   * Disabled by default so Protocol V8 KoalaBear canonicality (`isCanonicalKoalaSpendPk`) is enforced.
+   */
+  allowLegacyGoldilocks?: boolean;
+}
+
+function checkedAddress(
+  spend: unknown,
+  viewing: unknown,
+  supplied?: unknown,
+  opts?: ShieldedAddressOptions
+): ShieldedPaymentAddress {
   const spk = publicBytes(spend, 32);
   const ek = publicBytes(viewing, 1184);
-  const lanes = new DataView(spk.buffer, spk.byteOffset, 32);
-  for (let offset = 0; offset < 32; offset += 8) {
-    if (lanes.getBigUint64(offset, true) >= 0xffffffff00000001n) {
-      throw new Error("noncanonical spend key");
+  if (opts?.allowLegacyGoldilocks) {
+    const lanes = new DataView(spk.buffer, spk.byteOffset, 32);
+    for (let offset = 0; offset < 32; offset += 8) {
+      if (lanes.getBigUint64(offset, true) >= 0xffffffff00000001n) {
+        throw new Error("noncanonical spend key");
+      }
     }
+  } else if (!isCanonicalKoalaSpendPk(spk)) {
+    throw new Error("noncanonical KoalaBear spend key");
   }
   // ML-KEM-768 encodes two coefficients in each three bytes, then 32 seed bytes.
   for (let i = 0; i < 1152; i += 3) {
@@ -348,31 +379,67 @@ function checkedAddress(spend: unknown, viewing: unknown, supplied?: unknown): S
   }
   const display_id = deriveFortAddress(concatBytes(spk, ek));
   if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
-  return {display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek)};
+  return { display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek) };
 }
 
-/** Encode the two public keys using unpadded base64url. */
-export function encodeShieldedAddress(addr: ShieldedPaymentAddress): string {
+/** Encode the two public keys using unpadded base64url (`forts1:...`). */
+export function encodeShieldedAddress(
+  addr: ShieldedPaymentAddress,
+  opts?: ShieldedAddressOptions
+): string {
   if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
-  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id);
+  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id, opts);
   return "forts1:" + bytesToBase64Url(concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek)));
 }
 
-/** Decode a canonical receiving address or validate a public JSON record. */
-export function decodeShieldedAddress(input: string): ShieldedPaymentAddress {
+/**
+ * Encode a checksummed Protocol V8 receiving address (`forts2:...`) matching `fort-crypto`:
+ * `forts2:<base64url(public || sha3_256("fort:forts2:v1:" || public)[0..4])>`.
+ */
+export function encodeShieldedAddressV2(
+  addr: ShieldedPaymentAddress,
+  opts?: ShieldedAddressOptions
+): string {
+  if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
+  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id, opts);
+  const pub = concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek));
+  const checksum = sha3256(concatBytes(FORTS2_CHECKSUM_DOMAIN, pub)).slice(0, 4);
+  return "forts2:" + bytesToBase64Url(concatBytes(pub, checksum));
+}
+
+/** Decode a canonical receiving address (`forts2:...`, `forts1:...`) or validate a public JSON record. */
+export function decodeShieldedAddress(
+  input: string,
+  opts?: ShieldedAddressOptions
+): ShieldedPaymentAddress {
   const trimmed = input.trim();
+  if (trimmed.startsWith("forts2:")) {
+    if (!/^forts2:[A-Za-z0-9_-]{1627}$/.test(trimmed)) throw new Error("invalid forts2: address");
+    const body = trimmed.slice(7);
+    const raw = base64UrlToBytes(body);
+    if (raw.length !== 1220 || bytesToBase64Url(raw) !== body) {
+      throw new Error("noncanonical forts2: address encoding");
+    }
+    const pub = raw.slice(0, 1216);
+    const suppliedChecksum = raw.slice(1216, 1220);
+    const expectedChecksum = sha3256(concatBytes(FORTS2_CHECKSUM_DOMAIN, pub)).slice(0, 4);
+    if (!bytesEqual(suppliedChecksum, expectedChecksum)) {
+      throw new Error("forts2: address checksum mismatch");
+    }
+    return checkedAddress(pub.slice(0, 32), pub.slice(32), undefined, opts);
+  }
   if (trimmed.startsWith("forts1:")) {
     if (!/^forts1:[A-Za-z0-9_-]{1622}$/.test(trimmed)) throw new Error("invalid forts1: address");
     const body = trimmed.slice(7);
     const raw = base64UrlToBytes(body);
     if (bytesToBase64Url(raw) !== body) throw new Error("noncanonical address encoding");
-    return checkedAddress(raw.slice(0, 32), raw.slice(32));
+    return checkedAddress(raw.slice(0, 32), raw.slice(32), undefined, opts);
   }
   if (trimmed.startsWith("{")) {
     const a = JSON.parse(trimmed);
-    return checkedAddress(a.spend_pk, a.viewing_ek, a.display_id);
+    return checkedAddress(a.spend_pk, a.viewing_ek, a.display_id, opts);
   }
-  throw new Error("Expected a shielded payment address (forts1:...)");
+  throw new Error("Expected a shielded payment address (forts2:... or forts1:...)");
 }
 
 // ================================================================================================
@@ -402,14 +469,26 @@ export function sealShieldedNote(
   assetId: Uint8Array = NATIVE_FORT_ASSET_ID,
   memo: Uint8Array = new Uint8Array()
 ): { note: ShieldedNote; encrypted: EncryptedNote } {
-  const viewingEk = new Uint8Array(recipient.viewing_ek);
-  const spendPk = new Uint8Array(recipient.spend_pk);
+  if (value < 0n) {
+    throw new Error("Shielded note value must be non-negative");
+  }
+  if (assetId.length !== 32 || !bytesEqual(assetId, NATIVE_FORT_ASSET_ID)) {
+    throw new Error("Only native FORT asset_id (32 zero bytes) is supported for shielded notes");
+  }
+  if (memo.length > 64) {
+    throw new Error(`Shielded note memo exceeds 64-byte maximum (${memo.length} bytes)`);
+  }
+  const viewingEk = publicBytes(recipient?.viewing_ek, 1184);
+  const spendPk = publicBytes(recipient?.spend_pk, 32);
+  if (!isCanonicalKoalaSpendPk(spendPk)) {
+    throw new Error("recipient spend_pk is not a canonical Protocol V8 KoalaBear digest");
+  }
   const { cipherText: kemCt, sharedSecret } = ml_kem768.encapsulate(viewingEk);
   const blinding = randomBytes32();
   const stealthPkHash = zkDeriveStealthPkHash(spendPk, sharedSecret, blinding);
 
   const paddedMemo = new Uint8Array(64);
-  paddedMemo.set(memo.slice(0, 64));
+  paddedMemo.set(memo);
 
   const plaintext = concatBytes(u128le(value), assetId, blinding, paddedMemo);
   const keystream = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
@@ -460,6 +539,10 @@ export function tryOpenShieldedNote(
   expectedCommitment: Uint8Array,
   encrypted: EncryptedNote
 ): ShieldedNote | null {
+  wallet.assertNotZeroized();
+  if (!isFortZkReady()) {
+    throw new Error("fort-zk Wasm module not initialized; await initFortZk() first");
+  }
   try {
     const kemCt = new Uint8Array(encrypted.kem_ciphertext);
     const ct = new Uint8Array(encrypted.ciphertext);
@@ -510,6 +593,10 @@ export function scanOwnedNotes(
   wallet: WebAuthnPrfWallet,
   records: ShieldedNoteRecord[]
 ): OwnedShieldedNote[] {
+  wallet.assertNotZeroized();
+  if (!isFortZkReady()) {
+    throw new Error("fort-zk Wasm module not initialized; await initFortZk() first");
+  }
   const owned: OwnedShieldedNote[] = [];
   for (const rec of records) {
     const cm = new Uint8Array(rec.commitment);
@@ -544,7 +631,7 @@ function hashEncryptedNotes(notes: EncryptedNote[]): Uint8Array {
     const mac = new Uint8Array(n.mac);
     const h = sha3256(
       concatBytes(
-        ENC_NOTES_HASH_DOMAIN,
+        ENC_NOTE_SINGLE_DOMAIN,
         u32le(kemCt.length),
         kemCt,
         etag,
@@ -671,6 +758,29 @@ function toWasmRealInput(wallet: WebAuthnPrfWallet, sp: ShieldedSpendArg): any {
   };
 }
 
+function validateShieldedSpends(spends: ShieldedSpendArg[]): void {
+  if (spends.length < 1 || spends.length > 2) {
+    throw new Error("Shielded transaction supports 1 or 2 input notes");
+  }
+  for (const sp of spends) {
+    if (sp.note.value < 0n) {
+      throw new Error("Input shielded note value must be non-negative");
+    }
+    if (sp.note.asset_id.length !== 32 || !bytesEqual(sp.note.asset_id, NATIVE_FORT_ASSET_ID)) {
+      throw new Error("Only native FORT asset_id (32 zero bytes) is supported for shielded spends");
+    }
+    if (sp.note.nullifier.length !== 32) {
+      throw new Error("Input shielded note nullifier must be 32 bytes");
+    }
+    if (sp.merklePath.siblings.length !== SHIELDED_TREE_DEPTH) {
+      throw new Error(`Expected ${SHIELDED_TREE_DEPTH} Merkle siblings for shielded input`);
+    }
+  }
+  if (spends.length === 2 && bytesEqual(spends[0].note.nullifier, spends[1].note.nullifier)) {
+    throw new Error("Duplicate input nullifiers in shielded transaction");
+  }
+}
+
 /**
  * Builds and proves a **real post-quantum Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK private FORT transfer**.
  * Hides sender, recipient, amount, and note positions on-chain with zero `fort1...` address leakage.
@@ -681,16 +791,35 @@ export function buildShieldedTransferTx(params: {
   recipient: ShieldedPaymentAddress;
   amount: bigint;
   fee?: bigint;
+  gasLimit?: number;
+  gasPrice?: bigint;
+  readSet?: StateKey[];
+  writeSet?: StateKey[];
   anchorRoot: Uint8Array;
   chainId: number;
   genesisHash?: Uint8Array;
   memo?: Uint8Array;
 }): ShieldedTxEnvelope {
   const { wallet, spends, recipient, amount, anchorRoot, chainId } = params;
-  if (spends.length < 1 || spends.length > 2) {
-    throw new Error("Shielded transfer supports 1 or 2 input notes per transaction");
+  wallet.assertNotZeroized();
+  validateShieldedSpends(spends);
+  if (anchorRoot.length !== 32) {
+    throw new Error("anchorRoot must be 32 bytes");
   }
   const fee = params.fee ?? 5_000_000n;
+  const gasLimit = params.gasLimit ?? 200_000;
+  const gasPrice = params.gasPrice ?? 100n;
+  const readSet = params.readSet ?? [];
+  const writeSet = params.writeSet ?? [];
+  if (amount < 0n) throw new Error("Shielded transfer amount must be non-negative");
+  if (fee < 0n) throw new Error("Shielded transfer fee must be non-negative");
+  if (gasPrice < 0n) throw new Error("Shielded transfer gasPrice must be non-negative");
+  if (!Number.isSafeInteger(gasLimit) || gasLimit < 0) {
+    throw new Error("Shielded transfer gasLimit must be a non-negative safe integer");
+  }
+  if (params.memo && params.memo.length > 64) {
+    throw new Error(`Shielded note memo exceeds 64-byte maximum (${params.memo.length} bytes)`);
+  }
   const totalIn = spends.reduce((acc, s) => acc + s.note.value, 0n);
   if (totalIn < amount + fee) {
     throw new Error("Insufficient shielded FORT balance for amount + fee");
@@ -723,8 +852,6 @@ export function buildShieldedTransferTx(params: {
   const zeroContract = new Uint8Array(32);
   const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
   const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
-  const gasLimit = 200_000;
-  const gasPrice = 100n;
 
   const pubDigest = computeShieldedPubInputsDigest({
     chainId,
@@ -738,8 +865,8 @@ export function buildShieldedTransferTx(params: {
     fee,
     gasLimit,
     gasPrice,
-    readSet: [],
-    writeSet: [],
+    readSet,
+    writeSet,
     callerTag,
     targetContractBytes: zeroContract,
     deploySalt: null,
@@ -781,8 +908,8 @@ export function buildShieldedTransferTx(params: {
       chain_id: chainId,
       gas_limit: gasLimit,
       gas_price: gasPrice,
-      read_set: [],
-      write_set: [],
+      read_set: readSet,
+      write_set: writeSet,
       kind: {
         Shielded: {
           anchor_root: Array.from(anchorRoot),
@@ -822,6 +949,9 @@ export function buildShieldedContractCallTx(params: {
   payload: Uint8Array;
   fee?: bigint;
   gasLimit?: number;
+  gasPrice?: bigint;
+  readSet?: StateKey[];
+  writeSet?: StateKey[];
   attachedValue?: bigint;
   disclosedValue?: bigint | null;
   scoped?: boolean;
@@ -830,14 +960,29 @@ export function buildShieldedContractCallTx(params: {
   genesisHash?: Uint8Array;
 }): ShieldedTxEnvelope {
   const { wallet, spends, contractAddress, payload, anchorRoot, chainId } = params;
-  if (spends.length < 1 || spends.length > 2) {
-    throw new Error("Shielded contract call supports 1 or 2 input notes");
+  wallet.assertNotZeroized();
+  validateShieldedSpends(spends);
+  if (anchorRoot.length !== 32) {
+    throw new Error("anchorRoot must be 32 bytes");
   }
   const fee = params.fee ?? 10_000_000n;
   const gasLimit = params.gasLimit ?? 800_000;
-  const gasPrice = 100n;
+  const gasPrice = params.gasPrice ?? 100n;
+  const readSet = params.readSet ?? [];
+  const writeSet = params.writeSet ?? [];
   const attachedValue = params.attachedValue ?? 0n;
   const disclosedValue = params.disclosedValue ?? null;
+  if (fee < 0n) throw new Error("Shielded contract call fee must be non-negative");
+  if (gasPrice < 0n) throw new Error("Shielded contract call gasPrice must be non-negative");
+  if (!Number.isSafeInteger(gasLimit) || gasLimit < 0) {
+    throw new Error("Shielded contract call gasLimit must be a non-negative safe integer");
+  }
+  if (attachedValue < 0n) {
+    throw new Error("Shielded contract call attachedValue must be non-negative");
+  }
+  if (disclosedValue !== null && disclosedValue !== attachedValue) {
+    throw new Error("disclosedValue must equal attachedValue when specified");
+  }
   const totalIn = spends.reduce((acc, s) => acc + s.note.value, 0n);
   if (totalIn < fee + attachedValue) {
     throw new Error("Insufficient shielded FORT balance for contract call fee + attached value");
@@ -883,8 +1028,8 @@ export function buildShieldedContractCallTx(params: {
     fee,
     gasLimit,
     gasPrice,
-    readSet: [],
-    writeSet: [],
+    readSet,
+    writeSet,
     callerTag,
     targetContractBytes: contractBytes,
     deploySalt: null,
@@ -926,8 +1071,8 @@ export function buildShieldedContractCallTx(params: {
       chain_id: chainId,
       gas_limit: gasLimit,
       gas_price: gasPrice,
-      read_set: [],
-      write_set: [],
+      read_set: readSet,
+      write_set: writeSet,
       kind: {
         Shielded: {
           anchor_root: Array.from(anchorRoot),
@@ -953,8 +1098,9 @@ export function buildShieldedContractCallTx(params: {
   };
 }
 
-/** Returns the wallet's canonical v0.5.0 KoalaBear + Poseidon2 `ShieldedPaymentAddress` (requires `initFortZk()`). */
+/** Returns the wallet's canonical v0.5.1 KoalaBear + Poseidon2 `ShieldedPaymentAddress` (requires `initFortZk()`). */
 export function getWalletShieldedAddress(wallet: WebAuthnPrfWallet): ShieldedPaymentAddress {
+  wallet.assertNotZeroized();
   const spk = zkDeriveSpendPk(wallet.spendKey);
   const ek = wallet.viewing.encapsulationKey;
   return {
@@ -970,5 +1116,304 @@ export function getWalletShieldedContractTag(
   contractAddress: string,
   ephemeralSalt?: Uint8Array | null
 ): Uint8Array {
+  wallet.assertNotZeroized();
   return zkCallerTag(wallet.spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
+}
+
+// ================================================================================================
+// Pure-TypeScript KoalaBear Poseidon2-16 Note-Tree Merkle Path Helper (`[LIB-H09]`)
+// Exact match with `p3-koala-bear` v0.9.0-rc.2 `default_koalabear_poseidon2_16` & `fort-state/src/trie.rs`.
+// ================================================================================================
+
+const KB_P = 0x7f000001n; // 2^31 - 2^24 + 1 = 2130706433
+const KB_RC_EXT_INIT: readonly (readonly bigint[])[] = [
+  [
+    0x7ee56a48n, 0x11367045n, 0x12e41941n, 0x7ebbc12bn, 0x1970b7d5n, 0x662b60e8n, 0x3e4990c6n,
+    0x679f91f5n, 0x350813bbn, 0x00874ad4n, 0x28a0081an, 0x18fa5872n, 0x5f25b071n, 0x5e5d5998n,
+    0x5e6fd3e7n, 0x5b2e2660n,
+  ],
+  [
+    0x6f1837bfn, 0x3fe6182bn, 0x1edd7ac5n, 0x57470d00n, 0x43d486d5n, 0x1982c70fn, 0x0ea53af9n,
+    0x61d6165bn, 0x51639c00n, 0x2dec352cn, 0x2950e531n, 0x2d2cb947n, 0x08256cefn, 0x1a0109f6n,
+    0x1f51faf3n, 0x5cef1c62n,
+  ],
+  [
+    0x3d65e50en, 0x33d91626n, 0x133d5a1en, 0x0ff49b0dn, 0x38900cd1n, 0x2c22cc3fn, 0x28852bb2n,
+    0x06c65a02n, 0x7b2cf7bcn, 0x68016e1an, 0x15e16bc0n, 0x5248149an, 0x6dd212a0n, 0x18d6830an,
+    0x5001be82n, 0x64dac34en,
+  ],
+  [
+    0x5902b287n, 0x426583a0n, 0x0c921632n, 0x3fe028a5n, 0x245f8e49n, 0x43bb297en, 0x7873dbd9n,
+    0x3cc987dfn, 0x286bb4cen, 0x640a8dcdn, 0x512a8e36n, 0x03a4cf55n, 0x481837a2n, 0x03d6da84n,
+    0x73726ac7n, 0x760e7fdfn,
+  ],
+];
+
+const KB_RC_EXT_FINAL: readonly (readonly bigint[])[] = [
+  [
+    0x43e7dc24n, 0x259a5d61n, 0x27e85a3bn, 0x1b9133fan, 0x343e5628n, 0x485cd4c2n, 0x16e269f5n,
+    0x165b60c6n, 0x25f683d9n, 0x124f81f9n, 0x174331f9n, 0x77344dc5n, 0x5a821dban, 0x5fc4177fn,
+    0x54153bf5n, 0x5e3f1194n,
+  ],
+  [
+    0x3bdbf191n, 0x088c84a3n, 0x68256c9bn, 0x3c90bbc6n, 0x6846166an, 0x03f4238dn, 0x463335fbn,
+    0x5e3d3551n, 0x6e59ae6fn, 0x32d06cc0n, 0x596293f3n, 0x6c87edb2n, 0x08fc60b5n, 0x34bcca80n,
+    0x24f007f3n, 0x62731c6fn,
+  ],
+  [
+    0x1e1db6c6n, 0x0ca409bbn, 0x585c1e78n, 0x56e94edcn, 0x16d22734n, 0x18e11467n, 0x7b2c3730n,
+    0x770075e4n, 0x35d1b18cn, 0x22be3db5n, 0x4fb1fbb7n, 0x477cb3edn, 0x7d5311c6n, 0x5b62ae7dn,
+    0x559c5fa8n, 0x77f15048n,
+  ],
+  [
+    0x3211570bn, 0x490fef6an, 0x77ec311fn, 0x2247171bn, 0x4e0ac711n, 0x2edf69c9n, 0x3b5a8850n,
+    0x65809421n, 0x5619b4aan, 0x362019a7n, 0x6bf9d4edn, 0x5b413dffn, 0x617e181en, 0x5e7ab57bn,
+    0x33ad7833n, 0x3466c7can,
+  ],
+];
+
+const KB_RC_INT: readonly bigint[] = [
+  0x54dfeb5dn, 0x7d40afd6n, 0x722cb316n, 0x106a4573n, 0x45a7ccdbn, 0x44061375n, 0x154077a5n,
+  0x45744faan, 0x4eb5e5een, 0x3794e83fn, 0x47c7093cn, 0x5694903cn, 0x69cb6299n, 0x373df84cn,
+  0x46a0df58n, 0x46b8758an, 0x3241ebcbn, 0x0b09d233n, 0x1af42357n, 0x1e66cec2n,
+];
+
+function kbAdd(a: bigint, b: bigint): bigint {
+  const s = a + b;
+  return s >= KB_P ? s - KB_P : s;
+}
+
+function kbSub(a: bigint, b: bigint): bigint {
+  return a >= b ? a - b : a + KB_P - b;
+}
+
+function kbMul(a: bigint, b: bigint): bigint {
+  return (a * b) % KB_P;
+}
+
+function kbPow(base: bigint, exp: bigint): bigint {
+  let r = 1n;
+  let b = base % KB_P;
+  let e = exp;
+  while (e > 0n) {
+    if ((e & 1n) === 1n) r = (r * b) % KB_P;
+    b = (b * b) % KB_P;
+    e >>= 1n;
+  }
+  return r;
+}
+
+const KB_INV2 = (KB_P + 1n) / 2n;
+const KB_INV8 = kbPow(KB_INV2, 3n);
+const KB_INV16 = kbPow(KB_INV2, 4n);
+const KB_INV256 = kbPow(KB_INV2, 8n);
+const KB_INV2_24 = kbPow(KB_INV2, 24n);
+
+// Internal diagonal V for width 16:
+// [-2, 1, 2, 1/2, 3, 4, -1/2, -3, -4, 1/2^8, 1/8, 1/2^24, -1/2^8, -1/8, -1/16, -1/2^24]
+const KB_DIAG16: readonly bigint[] = [
+  KB_P - 2n,
+  1n,
+  2n,
+  KB_INV2,
+  3n,
+  4n,
+  KB_P - KB_INV2,
+  KB_P - 3n,
+  KB_P - 4n,
+  KB_INV256,
+  KB_INV8,
+  KB_INV2_24,
+  KB_P - KB_INV256,
+  KB_P - KB_INV8,
+  KB_P - KB_INV16,
+  KB_P - KB_INV2_24,
+];
+
+function kbSbox3(x: bigint): bigint {
+  const x2 = (x * x) % KB_P;
+  return (x2 * x) % KB_P;
+}
+
+function kbMdsLight16(s: bigint[]): void {
+  for (let off = 0; off < 16; off += 4) {
+    const x0 = s[off];
+    const x1 = s[off + 1];
+    const x2 = s[off + 2];
+    const x3 = s[off + 3];
+    const t01 = kbAdd(x0, x1);
+    const t23 = kbAdd(x2, x3);
+    const t0123 = kbAdd(t01, t23);
+    const t01123 = kbAdd(t0123, x1);
+    const t01233 = kbAdd(t0123, x3);
+    s[off + 3] = kbAdd(t01233, kbAdd(x0, x0));
+    s[off + 1] = kbAdd(t01123, kbAdd(x2, x2));
+    s[off] = kbAdd(t01123, t01);
+    s[off + 2] = kbAdd(t01233, t23);
+  }
+  const sums = [0n, 0n, 0n, 0n];
+  for (let i = 0; i < 16; i++) sums[i & 3] = kbAdd(sums[i & 3], s[i]);
+  for (let i = 0; i < 16; i++) s[i] = kbAdd(s[i], sums[i & 3]);
+}
+
+/** Exact width-16 KoalaBear Poseidon2 permutation matching `p3-koala-bear::default_koalabear_poseidon2_16`. */
+export function koalaPoseidon2Permute16(state: bigint[]): void {
+  if (state.length !== 16) throw new Error("Poseidon2-16 state must have 16 elements");
+  kbMdsLight16(state);
+  for (let r = 0; r < 4; r++) {
+    const rc = KB_RC_EXT_INIT[r];
+    for (let i = 0; i < 16; i++) state[i] = kbSbox3(kbAdd(state[i], rc[i]));
+    kbMdsLight16(state);
+  }
+  for (let r = 0; r < 20; r++) {
+    state[0] = kbSbox3(kbAdd(state[0], KB_RC_INT[r]));
+    let sum = 0n;
+    for (let i = 0; i < 16; i++) sum = kbAdd(sum, state[i]);
+    for (let i = 0; i < 16; i++) state[i] = kbAdd(sum, kbMul(KB_DIAG16[i], state[i]));
+  }
+  for (let r = 0; r < 4; r++) {
+    const rc = KB_RC_EXT_FINAL[r];
+    for (let i = 0; i < 16; i++) state[i] = kbSbox3(kbAdd(state[i], rc[i]));
+    kbMdsLight16(state);
+  }
+}
+
+function kbHashBytesToFelts8(bytes: Uint8Array): bigint[] {
+  const st = new Array<bigint>(16).fill(0n);
+  st[8] = 0x4654_0108n; // DOM_BYTES_HASH
+  const len = BigInt(bytes.length);
+  const felts: bigint[] = [len & 0x00ff_ffffn, (len >> 24n) & 0x00ff_ffffn];
+  for (let o = 0; o < bytes.length; o += 3) {
+    const b0 = bytes[o] ?? 0;
+    const b1 = bytes[o + 1] ?? 0;
+    const b2 = bytes[o + 2] ?? 0;
+    felts.push(BigInt(b0 | (b1 << 8) | (b2 << 16)));
+  }
+  for (let o = 0; o < felts.length; o += 8) {
+    for (let i = 0; i < 8; i++) st[i] = felts[o + i] ?? 0n;
+    koalaPoseidon2Permute16(st);
+  }
+  return st.slice(0, 8);
+}
+
+function kbBytes32ToFelts8(bytes: Uint8Array): bigint[] {
+  if (bytes.length !== 32) throw new Error("expected 32 bytes for KoalaBear digest");
+  if (isCanonicalKoalaSpendPk(bytes)) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 32);
+    const out = new Array<bigint>(8);
+    for (let i = 0; i < 8; i++) out[i] = BigInt(view.getUint32(i * 4, true));
+    return out;
+  }
+  return kbHashBytesToFelts8(bytes);
+}
+
+function kbFelts8ToBytes32(felts: bigint[]): Uint8Array {
+  const out = new Uint8Array(32);
+  const view = new DataView(out.buffer);
+  for (let i = 0; i < 8; i++) view.setUint32(i * 4, Number(felts[i]), true);
+  return out;
+}
+
+/** Canonical 2-to-1 KoalaBear Poseidon2 note-tree Merkle hash matching `fort_zk::koala::koala_merkle_hash_bytes32`. */
+export function koalaMerkleHash(left: Uint8Array, right: Uint8Array): Uint8Array {
+  const l = kbBytes32ToFelts8(left);
+  const r = kbBytes32ToFelts8(right);
+  const st = [...l, ...r];
+  koalaPoseidon2Permute16(st);
+  return kbFelts8ToBytes32(st.slice(0, 8));
+}
+
+let cachedKoalaZeroHashes: Uint8Array[] | null = null;
+
+/** Precomputed empty-subtree hashes for depths `0..=SHIELDED_TREE_DEPTH` (20). */
+export function koalaEmptySubtreeHashes(): readonly Uint8Array[] {
+  if (!cachedKoalaZeroHashes) {
+    const zeros: Uint8Array[] = [new Uint8Array(32)];
+    for (let lvl = 0; lvl < SHIELDED_TREE_DEPTH; lvl++) {
+      zeros.push(koalaMerkleHash(zeros[lvl], zeros[lvl]));
+    }
+    cachedKoalaZeroHashes = zeros;
+  }
+  return cachedKoalaZeroHashes;
+}
+
+/**
+ * Verifies a depth-20 shielded note-tree `NoteMerklePath` against a certified `expectedNoteRoot`
+ * using canonical KoalaBear Poseidon2-16 hashing (`[LIB-H09]`).
+ */
+export function verifyNoteMerklePath(
+  commitment: Uint8Array,
+  path: NoteMerklePath,
+  expectedNoteRoot: Uint8Array
+): boolean {
+  if (
+    commitment.length !== 32 ||
+    expectedNoteRoot.length !== 32 ||
+    !Number.isSafeInteger(path.leaf_index) ||
+    path.leaf_index < 0 ||
+    path.leaf_index >= 1 << SHIELDED_TREE_DEPTH ||
+    path.siblings.length !== SHIELDED_TREE_DEPTH
+  ) {
+    return false;
+  }
+  let cur: Uint8Array = commitment;
+  for (let lvl = 0; lvl < SHIELDED_TREE_DEPTH; lvl++) {
+    const [isRight, sibArr] = path.siblings[lvl];
+    const expectedIsRight = ((path.leaf_index >>> lvl) & 1) === 0;
+    if (isRight !== expectedIsRight) return false;
+    const sib = new Uint8Array(sibArr);
+    if (sib.length !== 32) return false;
+    cur = isRight ? koalaMerkleHash(cur, sib) : koalaMerkleHash(sib, cur);
+  }
+  return bytesEqual(cur, expectedNoteRoot);
+}
+
+/**
+ * Locally builds the canonical depth-20 KoalaBear Poseidon2 note commitment Merkle tree from
+ * all epoch note `commitments` and extracts the verified `NoteMerklePath` and `noteRoot` for
+ * `leafIndex`, avoiding blind reliance on untrusted RPC `/note-path/:i` responses (`[LIB-H09]`).
+ */
+export function computeLocalNoteMerklePath(
+  commitments: readonly Uint8Array[],
+  leafIndex: number
+): { noteRoot: Uint8Array; path: NoteMerklePath } {
+  if (
+    !Number.isSafeInteger(leafIndex) ||
+    leafIndex < 0 ||
+    leafIndex >= commitments.length ||
+    commitments.length > 1 << SHIELDED_TREE_DEPTH
+  ) {
+    throw new RangeError(
+      `leafIndex ${leafIndex} out of bounds for ${commitments.length} commitments`
+    );
+  }
+  for (let i = 0; i < commitments.length; i++) {
+    if (commitments[i].length !== 32) {
+      throw new Error(`commitment[${i}] must be 32 bytes`);
+    }
+  }
+  const zeros = koalaEmptySubtreeHashes();
+  let level: Uint8Array[] = commitments.map((c) => new Uint8Array(c));
+  const siblings: Array<[boolean, number[]]> = [];
+  let idx = leafIndex;
+  for (let depth = 0; depth < SHIELDED_TREE_DEPTH; depth++) {
+    const isRight = (idx & 1) === 0;
+    const sibIdx = isRight ? idx + 1 : idx - 1;
+    const sib = sibIdx < level.length ? level[sibIdx] : zeros[depth];
+    siblings.push([isRight, Array.from(sib)]);
+    const nextLen = Math.ceil(level.length / 2);
+    const next: Uint8Array[] = new Array(nextLen);
+    for (let i = 0; i < nextLen; i++) {
+      const left = level[i * 2];
+      const right = i * 2 + 1 < level.length ? level[i * 2 + 1] : zeros[depth];
+      next[i] = koalaMerkleHash(left, right);
+    }
+    level = next;
+    idx = Math.floor(idx / 2);
+  }
+  const noteRoot = level[0] ?? zeros[SHIELDED_TREE_DEPTH];
+  return {
+    noteRoot,
+    path: { leaf_index: leafIndex, siblings },
+  };
 }

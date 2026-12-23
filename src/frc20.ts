@@ -80,11 +80,14 @@ export function encodeFrc20Init(params: {
   initialSupply: bigint;
   initialHolder: Uint8Array | string;
 }): Uint8Array {
+  if (!Number.isInteger(params.decimals) || params.decimals < 0 || params.decimals > 255) {
+    throw new RangeError("FRC-20 decimals must be an integer in 0..=255");
+  }
   return concatBytes(
     fip4Selector("init(string,string,u8,string,uint256,tag32)"),
     encodeFip4String(params.name),
     encodeFip4String(params.symbol),
-    new Uint8Array([params.decimals & 0xff]),
+    new Uint8Array([params.decimals]),
     encodeFip4String(params.iconUrl),
     u256le(params.initialSupply),
     parseTag32(params.initialHolder)

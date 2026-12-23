@@ -1,6 +1,6 @@
 {
   "name": "libfortitude",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), Plonky3 KoalaBear + Poseidon2 ZK-STARK shielded prover, FRC-20 / FIP-4 / FIP-1967 ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
   "license": "MIT",
   "type": "module",

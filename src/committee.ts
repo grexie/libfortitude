@@ -1,4 +1,12 @@
-import { bytesToHex, concatBytes, sha3256, u32le, u64le, verifyMlDsa65 } from "./crypto.js";
+import {
+  bytesToHex,
+  concatBytes,
+  deriveAddressBytes,
+  sha3256,
+  u32le,
+  u64le,
+  verifyMlDsa65,
+} from "./crypto.js";
 
 const te = new TextEncoder();
 
@@ -73,6 +81,17 @@ export function selectCappedCommittee(
     if (a.weight !== b.weight) return a.weight > b.weight ? -1 : 1;
     return cmpBytes(a.provider, b.provider);
   });
+  // Deduplicate candidates by canonical 32-byte provider ID (retaining highest weight entry).
+  const seenProviders = new Set<string>();
+  seats = seats.filter((s) => {
+    if (s.provider.length !== 32) {
+      throw new Error("provider ID must be 32 bytes");
+    }
+    const hex = bytesToHex(s.provider);
+    if (seenProviders.has(hex)) return false;
+    seenProviders.add(hex);
+    return true;
+  });
   if (seats.length > maxSeats) seats = seats.slice(0, maxSeats);
 
   // Iterative fixed-point 10% cap: every seat satisfies weight * 10 <= denominator.
@@ -117,13 +136,22 @@ export function computeHandoverDigest(
   );
 }
 
+/**
+ * Symmetric committee churn between epochs: `Math.max(added, removed)` so neither rapid
+ * additions nor mass removals can bypass the FIP-109 proportional churn cap (`[LIB-H08]`).
+ */
 export function countChurnChanges(prev: CommitteeSeat[], next: CommitteeSeat[]): number {
   const prevSet = new Set(prev.map((s) => bytesToHex(s.provider)));
+  const nextSet = new Set(next.map((s) => bytesToHex(s.provider)));
   let added = 0;
-  for (const s of next) {
-    if (!prevSet.has(bytesToHex(s.provider))) added++;
+  for (const hex of nextSet) {
+    if (!prevSet.has(hex)) added++;
   }
-  return added;
+  let removed = 0;
+  for (const hex of prevSet) {
+    if (!nextSet.has(hex)) removed++;
+  }
+  return Math.max(added, removed);
 }
 
 export interface CommitteeSignature {
@@ -185,16 +213,65 @@ export class Fip109LightClient {
   }
 
   applyHandover(msg: HandoverMessage): HandoverResult {
+    const next = msg.nextCommittee;
     if (!eqBytes(msg.prevRoot, this.active.root)) {
       this.stalled = true;
       return { ok: false, reason: "prevRoot mismatch; active committee frozen" };
     }
-    if (msg.nextCommittee.seats.length < 10) {
+    if (next.epoch <= this.active.epoch) {
+      this.stalled = true;
+      return {
+        ok: false,
+        reason: `next epoch ${next.epoch} must exceed active epoch ${this.active.epoch}; active committee frozen`,
+      };
+    }
+    if (next.denominator <= 0n) {
+      this.stalled = true;
+      return { ok: false, reason: "next committee denominator must be positive; active committee frozen" };
+    }
+    if (next.seats.length < 10) {
       this.stalled = true;
       return { ok: false, reason: "next committee has fewer than 10 eligible seats; active committee frozen" };
     }
+    const seenProviders = new Set<string>();
+    let weightSum = 0n;
+    for (const seat of next.seats) {
+      if (seat.provider.length !== 32) {
+        this.stalled = true;
+        return { ok: false, reason: "seat provider ID must be 32 bytes; active committee frozen" };
+      }
+      const provHex = bytesToHex(seat.provider);
+      if (seenProviders.has(provHex)) {
+        this.stalled = true;
+        return { ok: false, reason: `duplicate provider ${provHex} in next committee; active committee frozen` };
+      }
+      seenProviders.add(provHex);
+      if (seat.weight <= 0n) {
+        this.stalled = true;
+        return { ok: false, reason: "seat weight must be positive; active committee frozen" };
+      }
+      if (seat.weight * 10n > next.denominator) {
+        this.stalled = true;
+        return { ok: false, reason: "seat weight exceeds 10% concentration ceiling; active committee frozen" };
+      }
+      if (!eqBytes(deriveAddressBytes(seat.pubkey), seat.provider)) {
+        this.stalled = true;
+        return {
+          ok: false,
+          reason: "seat pubkey does not derive declared provider ID; active committee frozen",
+        };
+      }
+      weightSum += seat.weight;
+    }
+    if (weightSum !== next.denominator) {
+      this.stalled = true;
+      return {
+        ok: false,
+        reason: `seat weight sum ${weightSum} !== denominator ${next.denominator}; active committee frozen`,
+      };
+    }
     const maxChurn = maxChurnSeats(this.active.seats.length);
-    const churn = countChurnChanges(this.active.seats, msg.nextCommittee.seats);
+    const churn = countChurnChanges(this.active.seats, next.seats);
     if (churn > maxChurn) {
       this.stalled = true;
       return {
@@ -202,15 +279,29 @@ export class Fip109LightClient {
         reason: `churn ${churn} exceeds proportional cap max(1, floor(${this.active.seats.length}/10)) = ${maxChurn}`,
       };
     }
-    const recomputedRoot = computeFip109CommitteeRoot(msg.nextCommittee.body);
-    if (!eqBytes(recomputedRoot, msg.nextCommittee.root)) {
+    let expectedBody: Uint8Array;
+    try {
+      expectedBody = encodeFip109CommitteeBody(next.epoch, next.denominator, next.seats);
+    } catch (e) {
+      this.stalled = true;
+      return { ok: false, reason: (e as Error).message };
+    }
+    if (!eqBytes(expectedBody, next.body)) {
+      this.stalled = true;
+      return {
+        ok: false,
+        reason: "nextCommittee body does not match canonical re-encoding of seats/epoch/denominator",
+      };
+    }
+    const recomputedRoot = computeFip109CommitteeRoot(next.body);
+    if (!eqBytes(recomputedRoot, next.root)) {
       this.stalled = true;
       return { ok: false, reason: "nextCommittee root does not match encoded 500B+ body" };
     }
     const hoDigest = computeHandoverDigest(
       msg.prevRoot,
-      msg.nextCommittee.root,
-      msg.nextCommittee.denominator,
+      next.root,
+      next.denominator,
       msg.boundaryHeight,
       msg.stateRoot
     );
@@ -218,7 +309,7 @@ export class Fip109LightClient {
       this.stalled = true;
       return { ok: false, reason: "insufficient weighted quorum (<= 2/3); active committee frozen" };
     }
-    this.active = msg.nextCommittee;
+    this.active = next;
     this.stalled = false;
     return { ok: true };
   }

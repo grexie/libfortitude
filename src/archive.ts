@@ -1,4 +1,4 @@
-import { sha3_256 } from "@noble/hashes/sha3.js";
+import { sha3_256 } from "@noble/hashes/sha3";
 import { bytesToHex } from "./crypto.js";
 import { verifyFinalityCertificate, type FinalityCertificateJson } from "./rpc.js";
 
@@ -69,6 +69,9 @@ export function verifySmtProof(
   steps: SmtProofStep[],
   expectedRoot: Uint8Array
 ): boolean {
+  if (keyHash.length !== 32 || valHash.length !== 32 || expectedRoot.length !== 32) {
+    return false;
+  }
   let cur = smtLeafHash(keyHash, valHash);
   for (const s of steps) {
     if (s.siblingHash.length !== 32) return false;
@@ -198,19 +201,62 @@ export interface ArchiveChunkProof {
   steps: ChunkProofStep[];
 }
 
+function merkleDepthForLeaves(leafCount: bigint): number {
+  let n = leafCount;
+  let depth = 0;
+  while (n > 1n) {
+    n = (n + 1n) / 2n;
+    depth++;
+  }
+  return depth;
+}
+
 export function verifyFip113ChunkProof(
+  chunkIndex: number,
   chunkBytes: Uint8Array,
   steps: ChunkProofStep[],
-  expectedShardRoot: Uint8Array
+  expectedShardRoot: Uint8Array,
+  expectedDepth?: number
 ): boolean {
+  if (!Number.isSafeInteger(chunkIndex) || chunkIndex < 0) return false;
+  if (expectedShardRoot.length !== 32) return false;
+  if (expectedDepth !== undefined) {
+    if (!Number.isSafeInteger(expectedDepth) || expectedDepth < 0 || steps.length !== expectedDepth) {
+      return false;
+    }
+  }
   let cur = sha3_256(concat(utf8("fort:fip113:lf:"), chunkBytes));
-  for (const st of steps) {
+  let idx = chunkIndex;
+  for (let lvl = 0; lvl < steps.length; lvl++) {
+    const st = steps[lvl];
     if (st.siblingHash.length !== 32) return false;
+    const expectedIsRight = (idx % 2) === 0;
+    if (st.isRightSibling !== expectedIsRight) return false;
+    idx = Math.floor(idx / 2);
     cur = st.isRightSibling
       ? sha3_256(concat(utf8("fort:fip113:nd1:"), cur, st.siblingHash))
       : sha3_256(concat(utf8("fort:fip113:nd1:"), st.siblingHash, cur));
   }
+  if (idx !== 0) return false;
   return eqBytes(cur, expectedShardRoot);
+}
+
+export interface ArchiveVerificationPins {
+  /** Caller-pinned 32-byte ArchiveRegistry contract address (required for two-level verification). */
+  expectedRegistryAddress?: Uint8Array;
+  /** Caller-pinned expected manifest state/storage key. */
+  expectedManifestStorageKey?: Uint8Array;
+  /** Optional explicit shard byte length when known externally. */
+  expectedShardLength?: number;
+}
+
+export interface TwoLevelArchiveVerificationPins {
+  /** Caller-pinned 32-byte ArchiveRegistry contract address (REQUIRED; fails closed if omitted). */
+  expectedRegistryAddress: Uint8Array;
+  /** Optional caller-pinned expected manifest storage key inside the ArchiveRegistry contract. */
+  expectedManifestStorageKey?: Uint8Array;
+  /** Optional explicit shard byte length when known externally. */
+  expectedShardLength?: number;
 }
 
 export interface CertifiedArchiveResponse {
@@ -255,7 +301,8 @@ export function verifyCertifiedArchiveRange(
   expectedGenesisHash: Uint8Array,
   minQuorum: number,
   cert: FinalityCertificateJson,
-  resp: CertifiedArchiveResponse
+  resp: CertifiedArchiveResponse,
+  pins?: ArchiveVerificationPins
 ): VerifyCertifiedArchiveResult {
   if (!verifyFinalityCertificate(cert, expectedChainId, trustedRoster, minQuorum)) {
     return { ok: false, reason: "finality certificate failed roster/quorum/signature verification" };
@@ -286,12 +333,22 @@ export function verifyCertifiedArchiveRange(
   if (!eqBytes(manifest.genesisHash, expectedGenesisHash)) {
     return { ok: false, reason: "manifest genesis_hash mismatch" };
   }
+  if (manifest.k <= 0 || manifest.k > manifest.n || manifest.n > 10) {
+    return { ok: false, reason: `invalid erasure parameters k=${manifest.k}, n=${manifest.n}` };
+  }
+  if (manifest.chunkBytes <= 0) {
+    return { ok: false, reason: "manifest chunkBytes must be positive" };
+  }
   const certBlockHash = Uint8Array.from(cert.block_hash);
   if (
     manifest.certifiedCheckpointHeight !== BigInt(cert.height) ||
     !eqBytes(manifest.certifiedCheckpointHash, certBlockHash)
   ) {
     return { ok: false, reason: "manifest does not bind the supplied certified checkpoint height/hash" };
+  }
+
+  if (pins?.expectedManifestStorageKey && !eqBytes(resp.manifestStateKey, pins.expectedManifestStorageKey)) {
+    return { ok: false, reason: "manifestStateKey does not match caller-pinned expectedManifestStorageKey" };
   }
 
   // Bind manifestDigest directly into the certified checkpoint's accounts/registry SMT root!
@@ -306,7 +363,7 @@ export function verifyCertifiedArchiveRange(
     return { ok: false, reason: "manifest digest failed SMT inclusion proof against certified accounts_root" };
   }
 
-  if (resp.shardIndex < 0 || resp.shardIndex >= manifest.n) {
+  if (!Number.isSafeInteger(resp.shardIndex) || resp.shardIndex < 0 || resp.shardIndex >= manifest.n) {
     return { ok: false, reason: `shardIndex ${resp.shardIndex} out of bounds (n=${manifest.n})` };
   }
   if (!eqBytes(manifest.providers[resp.shardIndex], resp.provider)) {
@@ -315,17 +372,39 @@ export function verifyCertifiedArchiveRange(
   if (manifest.offsets[resp.shardIndex] !== resp.sectorOffset) {
     return { ok: false, reason: "sectorOffset does not match certified manifest placement" };
   }
-  if (resp.rangeLength !== resp.requestedBytes.length || resp.rangeOffset < 0 || resp.rangeLength <= 0) {
+  if (
+    !Number.isSafeInteger(resp.rangeOffset) ||
+    !Number.isSafeInteger(resp.rangeLength) ||
+    resp.rangeOffset < 0 ||
+    resp.rangeLength <= 0 ||
+    !Number.isSafeInteger(resp.rangeOffset + resp.rangeLength) ||
+    resp.rangeLength !== resp.requestedBytes.length
+  ) {
     return { ok: false, reason: "invalid byte range interval or length mismatch" };
   }
 
   const expectedShardRoot = manifest.shardRoots[resp.shardIndex];
   const chunkSize = manifest.chunkBytes;
+  const shardLen =
+    pins?.expectedShardLength !== undefined
+      ? BigInt(pins.expectedShardLength)
+      : manifest.compressedLen > 0n
+      ? (manifest.compressedLen + BigInt(manifest.k) - 1n) / BigInt(manifest.k)
+      : 0n;
+  const totalChunks = shardLen > 0n ? (shardLen + BigInt(chunkSize) - 1n) / BigInt(chunkSize) : undefined;
+  const expectedDepth = totalChunks !== undefined ? merkleDepthForLeaves(totalChunks) : undefined;
+
   const firstChunk = Math.floor(resp.rangeOffset / chunkSize);
   const lastChunk = Math.floor((resp.rangeOffset + resp.rangeLength - 1) / chunkSize);
+  if (totalChunks !== undefined && BigInt(lastChunk) >= totalChunks) {
+    return { ok: false, reason: `requested range exceeds shard chunk count (${totalChunks})` };
+  }
   const chunkMap = new Map<number, Uint8Array>();
   for (const ch of resp.chunks) {
-    if (!verifyFip113ChunkProof(ch.chunkBytes, ch.steps, expectedShardRoot)) {
+    if (ch.chunkBytes.length === 0 || ch.chunkBytes.length > chunkSize) {
+      return { ok: false, reason: `chunk ${ch.chunkIndex} length ${ch.chunkBytes.length} out of bounds` };
+    }
+    if (!verifyFip113ChunkProof(ch.chunkIndex, ch.chunkBytes, ch.steps, expectedShardRoot, expectedDepth)) {
       return { ok: false, reason: `chunk ${ch.chunkIndex} failed FIP-113 Merkle proof` };
     }
     chunkMap.set(ch.chunkIndex, ch.chunkBytes);
@@ -338,9 +417,16 @@ export function verifyCertifiedArchiveRange(
     if (!cBytes) {
       return { ok: false, reason: `missing proof for required chunk ${ci}` };
     }
+    const isNonFinal = ci < lastChunk || (totalChunks !== undefined && BigInt(ci) < totalChunks - 1n);
+    if (isNonFinal && cBytes.length !== chunkSize) {
+      return { ok: false, reason: `non-final chunk ${ci} has truncated length ${cBytes.length} != ${chunkSize}` };
+    }
     const cStart = ci * chunkSize;
     const sliceStart = Math.max(0, resp.rangeOffset - cStart);
     const sliceEnd = Math.min(cBytes.length, resp.rangeOffset + resp.rangeLength - cStart);
+    if (sliceEnd <= sliceStart || sliceEnd > cBytes.length) {
+      return { ok: false, reason: `chunk ${ci} slice out of bounds` };
+    }
     assembled.set(cBytes.slice(sliceStart, sliceEnd), dst);
     dst += sliceEnd - sliceStart;
   }
@@ -412,8 +498,18 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   expectedGenesisHash: Uint8Array,
   minQuorum: number,
   certReg: FinalityCertificateJson,
-  resp: TwoLevelCertifiedArchiveResponse
+  resp: TwoLevelCertifiedArchiveResponse,
+  pins: TwoLevelArchiveVerificationPins
 ): VerifyCertifiedArchiveResult {
+  if (!pins?.expectedRegistryAddress || pins.expectedRegistryAddress.length !== 32) {
+    return { ok: false, reason: "caller-pinned expectedRegistryAddress (32 bytes) is required" };
+  }
+  if (!eqBytes(resp.registryAddress, pins.expectedRegistryAddress)) {
+    return { ok: false, reason: "registryAddress does not match caller-pinned expectedRegistryAddress" };
+  }
+  if (pins.expectedManifestStorageKey && !eqBytes(resp.manifestStorageKey, pins.expectedManifestStorageKey)) {
+    return { ok: false, reason: "manifestStorageKey does not match caller-pinned expectedManifestStorageKey" };
+  }
   if (!verifyFinalityCertificate(certReg, expectedChainId, trustedRoster, minQuorum)) {
     return { ok: false, reason: "registry finality certificate failed roster/quorum/signature verification" };
   }
@@ -437,6 +533,12 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   }
   if (!eqBytes(manifest.genesisHash, expectedGenesisHash)) {
     return { ok: false, reason: "manifest genesis_hash mismatch" };
+  }
+  if (manifest.k <= 0 || manifest.k > manifest.n || manifest.n > 10) {
+    return { ok: false, reason: `invalid erasure parameters k=${manifest.k}, n=${manifest.n}` };
+  }
+  if (manifest.chunkBytes <= 0) {
+    return { ok: false, reason: "manifest chunkBytes must be positive" };
   }
   if (
     manifest.endHeight > manifest.certifiedCheckpointHeight ||
@@ -475,7 +577,7 @@ export function verifyCertifiedArchiveRangeTwoLevel(
     return { ok: false, reason: "registry account failed accounts_root SMT proof" };
   }
 
-  if (resp.shardIndex < 0 || resp.shardIndex >= manifest.n) {
+  if (!Number.isSafeInteger(resp.shardIndex) || resp.shardIndex < 0 || resp.shardIndex >= manifest.n) {
     return { ok: false, reason: `shardIndex ${resp.shardIndex} out of bounds (n=${manifest.n})` };
   }
   if (!eqBytes(manifest.providers[resp.shardIndex], resp.provider)) {
@@ -484,17 +586,39 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   if (manifest.offsets[resp.shardIndex] !== resp.sectorOffset) {
     return { ok: false, reason: "sectorOffset does not match certified manifest placement" };
   }
-  if (resp.rangeLength !== resp.requestedBytes.length || resp.rangeOffset < 0 || resp.rangeLength <= 0) {
+  if (
+    !Number.isSafeInteger(resp.rangeOffset) ||
+    !Number.isSafeInteger(resp.rangeLength) ||
+    resp.rangeOffset < 0 ||
+    resp.rangeLength <= 0 ||
+    !Number.isSafeInteger(resp.rangeOffset + resp.rangeLength) ||
+    resp.rangeLength !== resp.requestedBytes.length
+  ) {
     return { ok: false, reason: "invalid byte range interval or length mismatch" };
   }
 
   const expectedShardRoot = manifest.shardRoots[resp.shardIndex];
   const chunkSize = manifest.chunkBytes;
+  const shardLen =
+    pins.expectedShardLength !== undefined
+      ? BigInt(pins.expectedShardLength)
+      : manifest.compressedLen > 0n
+      ? (manifest.compressedLen + BigInt(manifest.k) - 1n) / BigInt(manifest.k)
+      : 0n;
+  const totalChunks = shardLen > 0n ? (shardLen + BigInt(chunkSize) - 1n) / BigInt(chunkSize) : undefined;
+  const expectedDepth = totalChunks !== undefined ? merkleDepthForLeaves(totalChunks) : undefined;
+
   const firstChunk = Math.floor(resp.rangeOffset / chunkSize);
   const lastChunk = Math.floor((resp.rangeOffset + resp.rangeLength - 1) / chunkSize);
+  if (totalChunks !== undefined && BigInt(lastChunk) >= totalChunks) {
+    return { ok: false, reason: `requested range exceeds shard chunk count (${totalChunks})` };
+  }
   const chunkMap = new Map<number, Uint8Array>();
   for (const ch of resp.chunks) {
-    if (!verifyFip113ChunkProof(ch.chunkBytes, ch.steps, expectedShardRoot)) {
+    if (ch.chunkBytes.length === 0 || ch.chunkBytes.length > chunkSize) {
+      return { ok: false, reason: `chunk ${ch.chunkIndex} length ${ch.chunkBytes.length} out of bounds` };
+    }
+    if (!verifyFip113ChunkProof(ch.chunkIndex, ch.chunkBytes, ch.steps, expectedShardRoot, expectedDepth)) {
       return { ok: false, reason: `chunk ${ch.chunkIndex} failed FIP-113 Merkle proof` };
     }
     chunkMap.set(ch.chunkIndex, ch.chunkBytes);
@@ -507,9 +631,16 @@ export function verifyCertifiedArchiveRangeTwoLevel(
     if (!cBytes) {
       return { ok: false, reason: `missing proof for required chunk ${ci}` };
     }
+    const isNonFinal = ci < lastChunk || (totalChunks !== undefined && BigInt(ci) < totalChunks - 1n);
+    if (isNonFinal && cBytes.length !== chunkSize) {
+      return { ok: false, reason: `non-final chunk ${ci} has truncated length ${cBytes.length} != ${chunkSize}` };
+    }
     const cStart = ci * chunkSize;
     const sliceStart = Math.max(0, resp.rangeOffset - cStart);
     const sliceEnd = Math.min(cBytes.length, resp.rangeOffset + resp.rangeLength - cStart);
+    if (sliceEnd <= sliceStart || sliceEnd > cBytes.length) {
+      return { ok: false, reason: `chunk ${ci} slice out of bounds` };
+    }
     assembled.set(cBytes.slice(sliceStart, sliceEnd), dst);
     dst += sliceEnd - sliceStart;
   }
