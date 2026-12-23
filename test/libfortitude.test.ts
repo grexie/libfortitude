@@ -226,8 +226,8 @@ test("fort_zk.wasm client-side ML-KEM-768 note sealing/opening, forts1: address 
   assert.notEqual(bytesToHex(tag), bytesToHex(bob.identity.addressBytes));
 });
 
-test("v0.4.0 P1/06: explicit expectedChainId (4080), txHash matching, and out_of_range status distinction", async () => {
-  assert.equal(DEFAULT_CHAIN_ID, 4080);
+test("v0.5.0 P1/06: explicit expectedChainId (4314), txHash matching, and out_of_range status distinction", async () => {
+  assert.equal(DEFAULT_CHAIN_ID, 4314);
   const dummyReceipt: any = {
     tx_hash: Array(32).fill(0x11),
     block_height: 10,
@@ -256,7 +256,7 @@ test("v0.4.0 P1/06: explicit expectedChainId (4080), txHash matching, and out_of
     },
   };
   const wrongChain = await verifyReceiptDetailed(fakeRpc, dummyReceipt, cert4079, {
-    expectedChainId: 4080,
+    expectedChainId: 4314,
   });
   assert.equal(wrongChain.status, "chain_mismatch");
 
@@ -334,13 +334,13 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
     "WebAuthnPrfWallet display_id MUST match canonical spend_pk || viewing_ek digest"
   );
 
-  // [A05] Wallet release check: verify expectedChainId === 4080, txHash enforcement, and pinned-roster finality!
-  assert.equal(DEFAULT_CHAIN_ID, 4080);
+  // [A05] Wallet release check: verify expectedChainId === 4314, txHash enforcement, and pinned-roster finality!
+  assert.equal(DEFAULT_CHAIN_ID, 4314);
   const fakeRpc: any = {
     getNearestFinalityCertificate: async () => null,
     getBlockHeader: async () => null,
   };
-  const receipt4080: any = {
+  const receipt4314: any = {
     tx_hash: Array(32).fill(0xab),
     block_height: 20,
     tx_index: 0,
@@ -354,7 +354,7 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
     output: [],
   };
   const badCert: any = {
-    chain_id: 4080,
+    chain_id: 4314,
     genesis_hash: Array(32).fill(0),
     height: 20,
     block_hash: Array(32).fill(0),
@@ -362,8 +362,8 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
     manifest_hash: Array(32).fill(0),
     attestations: [],
   };
-  const failedFinality = await verifyReceiptDetailed(fakeRpc, receipt4080, badCert, {
-    expectedChainId: 4080,
+  const failedFinality = await verifyReceiptDetailed(fakeRpc, receipt4314, badCert, {
+    expectedChainId: 4314,
     expectedTxHashHex: "ab".repeat(32),
     pinnedRoster: [
       "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",

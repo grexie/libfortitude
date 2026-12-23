@@ -38,7 +38,7 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
 
 /**
- * Separately distributed pinned Fortitude v0.4.0 Testnet (Chain 4080, Protocol V5 Shielded-Only)
+ * Separately distributed pinned Fortitude v0.5.0 Testnet (Chain 4314, Protocol V8 KoalaBear Shielded-Only)
  * validator roster (`[P1-06]`). Clients MUST verify quorum certificates against a pinned roster
  * and an explicit `expectedChainId` rather than trusting a single RPC provider's self-reported state.
  */
@@ -205,7 +205,7 @@ export interface VerifyReceiptOptions {
 /**
  * Independently verifies a transaction receipt against a quorum-signed `FinalityCertificate`
  * using a separately distributed pinned validator roster AND explicit network/tx-ID binding (`[P1-06]`):
- * 1. Enforces `expectedChainId` (default `DEFAULT_CHAIN_ID = 4080`) so certificates from retired chains fail!
+ * 1. Enforces `expectedChainId` (default `DEFAULT_CHAIN_ID = 4314`) so certificates from retired chains fail!
  * 2. When `expectedTxHashHex` is supplied, verifies `receipt.tx_hash` matches the locally submitted tx ID.
  * 3. If `cert.height - receipt.block_height > maxHops` (default 64), automatically queries
  *    `GET /finality/at/:height` for a nearer persisted checkpoint so historical receipts verify cleanly!

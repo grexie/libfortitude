@@ -1,9 +1,9 @@
 /**
- * Fortitude (FORT) v0.3.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
+ * Fortitude (FORT) v0.5.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
  *
- * Loads the compiled Rust `fort_zk.wasm` (Winterfell 0.13 FRI ZK-STARK prover over Goldilocks
- * `f64` with Rescue-Prime `Rp64_256` algebraic hashing, 100+ bit post-quantum security,
- * zero trusted setup, 536 rows of statistical ZK blinding) and provides:
+ * Loads the compiled Rust `fort_zk.wasm` (Plonky3 KoalaBear `p = 2^31 - 2^24 + 1` + Poseidon2-16
+ * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts, 120-bit post-quantum security,
+ * zero trusted setup, recursive Proof Network aggregation ready) and provides:
  *   - Client-side ML-KEM-768 note encryption, trial decryption, and scanning
  *   - Shareable `forts1:...` unlinkable Shielded Payment Addresses
  *   - Real PQ FRI ZK-STARK shielded FORT transfers (hiding sender, recipient, amount & balance)
@@ -30,7 +30,8 @@ import type { ShieldedPaymentAddress, WebAuthnPrfWallet } from "./webauthn-prf.j
 export const NATIVE_FORT_ASSET_ID = new Uint8Array(32);
 export const FIXED_NOTE_PLAINTEXT_LEN = 16 + 32 + 32 + 64; // 144 bytes
 export const SHIELDED_TREE_DEPTH = 20;
-export const SHIELDED_STARK_PROOF_VERSION = 2;
+export const SHIELDED_STARK_PROOF_VERSION = 3;
+export const KOALA_PRIME = 0x7f000001;
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -136,7 +137,7 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * Loads and instantiates `fort_zk.wasm` (Rust Winterfell 0.13 PQ FRI ZK-STARK prover).
+ * Loads and instantiates `fort_zk.wasm` (Rust Plonky3 KoalaBear + Poseidon2 PQ FRI ZK-STARK prover).
  * - In browsers: pass a URL (defaults to `"/fort_zk.wasm"`) or `ArrayBuffer`/`Uint8Array`.
  * - In Node.js: automatically loads the bundled `wasm/fort_zk.wasm` when omitted.
  */
@@ -217,7 +218,7 @@ function callZkJson(fnName: "fort_zk_hash_op" | "fort_zk_prove", payload: unknow
 }
 
 // ================================================================================================
-// Algebraic Rescue-Prime (Rp64_256 / Goldilocks) Primitives Executed via fort_zk.wasm
+// Algebraic Poseidon2-16 (KoalaBear p = 2^31 - 2^24 + 1) Primitives Executed via fort_zk.wasm
 // ================================================================================================
 
 export function zkDeriveSpendPk(spendKey: Uint8Array): Uint8Array {
@@ -318,6 +319,16 @@ function publicBytes(value: unknown, size: number): Uint8Array {
     if (!Number.isInteger(b) || b < 0 || b > 255) throw new Error("invalid payment key byte");
   }
   return Uint8Array.from(value);
+}
+
+/** Returns true iff `spk` is a 32-byte canonical v0.5.0 KoalaBear digest (8 × u32 LE `< 2^31 - 2^24 + 1`). */
+export function isCanonicalKoalaSpendPk(spk: Uint8Array): boolean {
+  if (spk.length !== 32) return false;
+  const view = new DataView(spk.buffer, spk.byteOffset, 32);
+  for (let offset = 0; offset < 32; offset += 4) {
+    if (view.getUint32(offset, true) >= KOALA_PRIME) return false;
+  }
+  return true;
 }
 
 function checkedAddress(spend: unknown, viewing: unknown, supplied?: unknown): ShieldedPaymentAddress {
@@ -517,7 +528,7 @@ export function scanOwnedNotes(
 }
 
 // ================================================================================================
-// Canonical ShieldedPublicInputs Digest & Client-Side Winterfell FRI STARK Transaction Builders
+// Canonical ShieldedPublicInputs Digest & Client-Side KoalaBear FRI STARK Transaction Builders
 // ================================================================================================
 
 export function defaultGenesisHash(chainId: number): Uint8Array {
@@ -661,7 +672,7 @@ function toWasmRealInput(wallet: WebAuthnPrfWallet, sp: ShieldedSpendArg): any {
 }
 
 /**
- * Builds and proves a **real post-quantum Winterfell FRI ZK-STARK private FORT transfer**.
+ * Builds and proves a **real post-quantum Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK private FORT transfer**.
  * Hides sender, recipient, amount, and note positions on-chain with zero `fort1...` address leakage.
  */
 export function buildShieldedTransferTx(params: {
@@ -942,7 +953,7 @@ export function buildShieldedContractCallTx(params: {
   };
 }
 
-/** Returns the wallet's canonical v0.3.0 Rescue-Prime `ShieldedPaymentAddress` (requires `initFortZk()`). */
+/** Returns the wallet's canonical v0.5.0 KoalaBear + Poseidon2 `ShieldedPaymentAddress` (requires `initFortZk()`). */
 export function getWalletShieldedAddress(wallet: WebAuthnPrfWallet): ShieldedPaymentAddress {
   const spk = zkDeriveSpendPk(wallet.spendKey);
   const ek = wallet.viewing.encapsulationKey;
