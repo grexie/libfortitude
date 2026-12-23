@@ -35,7 +35,7 @@ import {
 } from "./frc20.js";
 import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
-export const DEFAULT_TESTNET_RPC_URL = "https://rpc-testnet-v0.1.2.fortitude.grexie.com";
+export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet.fortitude.grexie.com";
 
 /**
  * Separately distributed pinned Fortitude v0.5.0 Testnet (Chain 4314, Protocol V8 KoalaBear Shielded-Only)
