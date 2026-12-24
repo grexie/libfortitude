@@ -884,7 +884,7 @@ function computeAccessListHash(readSet: StateKey[], writeSet: StateKey[]): Uint8
   return sha3256(concatBytes(ACL_DOMAIN, encodeStateKeys(readSet), encodeStateKeys(writeSet)));
 }
 
-function computeShieldedPubInputsDigest(args: {
+export function computeShieldedPubInputsDigest(args: {
   chainId: number;
   genesisHash: Uint8Array;
   anchorRoot: Uint8Array;
@@ -1348,6 +1348,184 @@ export function buildShieldedContractCallTx(params: {
   } finally {
     valBlind.fill(0);
     if (tagSalt) tagSalt.fill(0);
+    zkBlindingSeed.fill(0);
+    out0?.note.blinding.fill(0);
+    out0?.note.shared_secret.fill(0);
+    out1?.note.blinding.fill(0);
+    out1?.note.shared_secret.fill(0);
+  }
+}
+
+/**
+ * Builds and proves a **real post-quantum Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK anonymous
+ * contract deployment** (`.solid` envelope or WASI Preview 2 `.wasm` component).
+ *
+ * Pays deployment gas privately from shielded FORT notes using a fresh ephemeral `caller_tag`
+ * and commits `deploySalt` + `SHA3-256(bytecode)` inside the STARK public-inputs digest —
+ * exposing **ZERO deployer `fort1...` address or ML-DSA-65 public key on-chain!**
+ */
+export function buildShieldedDeployTx(params: {
+  wallet: WebAuthnPrfWallet;
+  spends: ShieldedSpendArg[];
+  bytecode: Uint8Array;
+  deploySalt?: Uint8Array | string;
+  fee?: bigint;
+  gasLimit?: number;
+  gasPrice?: bigint;
+  readSet?: StateKey[];
+  writeSet?: StateKey[];
+  anchorRoot: Uint8Array;
+  chainId: number;
+  genesisHash?: Uint8Array;
+}): ShieldedTxEnvelope {
+  const { wallet, spends, bytecode, anchorRoot, chainId } = params;
+  wallet.assertNotZeroized();
+  validateShieldedSpends(spends);
+  if (anchorRoot.length !== 32) {
+    throw new Error("anchorRoot must be 32 bytes");
+  }
+  if (!(bytecode instanceof Uint8Array) || bytecode.length === 0) {
+    throw new Error("Shielded deploy bytecode must be a non-empty Uint8Array");
+  }
+  const deploySalt =
+    params.deploySalt === undefined
+      ? randomBytes32()
+      : typeof params.deploySalt === "string"
+        ? hexToBytes(params.deploySalt.trim())
+        : params.deploySalt.slice();
+  if (deploySalt.length !== 32) {
+    throw new Error(`deploySalt must be 32 bytes (got ${deploySalt.length})`);
+  }
+  const gasLimit = params.gasLimit ?? Math.max(1_000_000, 350_000 + bytecode.length * 20);
+  const gasPrice = params.gasPrice ?? 100n;
+  const fee = params.fee ?? BigInt(gasLimit) * gasPrice;
+  const readSet = params.readSet ?? [];
+  const writeSet = params.writeSet ?? [];
+  if (fee < 0n) throw new Error("Shielded deploy fee must be non-negative");
+  if (gasPrice < 0n) throw new Error("Shielded deploy gasPrice must be non-negative");
+  if (!Number.isSafeInteger(gasLimit) || gasLimit < 0) {
+    throw new Error("Shielded deploy gasLimit must be a non-negative safe integer");
+  }
+  const totalIn = spends.reduce((acc, s) => acc + s.note.value, 0n);
+  if (totalIn < fee) {
+    throw new Error("Insufficient shielded FORT balance for deploy fee");
+  }
+  const change = totalIn - fee;
+
+  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  const valBlind = randomBytes32();
+  const tagSalt = randomBytes32();
+  const zkBlindingSeed = randomBytes32();
+  try {
+    const selfPayAddr = getWalletShieldedAddress(wallet);
+    out0 =
+      change > 0n
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("deploy-chg"))
+        : sealDecoyNote();
+    out1 = sealDecoyNote();
+
+    const in0Wasm = toWasmRealInput(wallet, spends[0]);
+    const nf0 = spends[0].note.nullifier;
+    let in1Wasm: any;
+    let nf1: Uint8Array;
+    if (spends.length === 2) {
+      in1Wasm = toWasmRealInput(wallet, spends[1]);
+      nf1 = spends[1].note.nullifier;
+    } else {
+      const dummy = makeDummyInput(wallet);
+      in1Wasm = dummy.wasmInput;
+      nf1 = dummy.nullifier;
+    }
+
+    const zeroContract = new Uint8Array(32);
+    const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
+    const valCm = zkValueCommitment(0n, valBlind);
+    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+
+    const pubDigest = computeShieldedPubInputsDigest({
+      chainId,
+      genesisHash,
+      anchorRoot,
+      nullifiers: [nf0, nf1],
+      outputCommitments: [out0.note.commitment, out1.note.commitment],
+      encryptedNotes: [out0.encrypted, out1.encrypted],
+      attachedValueCommitment: valCm,
+      disclosedValue: null,
+      fee,
+      gasLimit,
+      gasPrice,
+      readSet,
+      writeSet,
+      callerTag,
+      targetContractBytes: zeroContract,
+      deploySalt,
+      payload: bytecode,
+    });
+
+    const proveResp = callZkJson("fort_zk_prove", {
+      inputs: [in0Wasm, in1Wasm],
+      outputs: [
+        {
+          value: out0.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out0.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out0.note.blinding),
+        },
+        {
+          value: out1.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out1.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out1.note.blinding),
+        },
+      ],
+      anchor_root_hex: bytesToHex(anchorRoot),
+      nullifiers_hex: [bytesToHex(nf0), bytesToHex(nf1)],
+      output_commitments_hex: [bytesToHex(out0.note.commitment), bytesToHex(out1.note.commitment)],
+      attached_value: "0",
+      attached_value_blinding_hex: bytesToHex(valBlind),
+      attached_value_commitment_hex: bytesToHex(valCm),
+      fee: fee.toString(),
+      asset_id_hex: bytesToHex(NATIVE_FORT_ASSET_ID),
+      target_contract_hex: bytesToHex(zeroContract),
+      tag_salt_hex: bytesToHex(tagSalt),
+      caller_tag_hex: bytesToHex(callerTag),
+      disclosed_value: null,
+      pub_inputs_digest_hex: bytesToHex(pubDigest),
+      zk_blinding_seed_hex: bytesToHex(zkBlindingSeed),
+    });
+
+    return {
+      body: {
+        chain_id: chainId,
+        gas_limit: gasLimit,
+        gas_price: gasPrice,
+        read_set: readSet,
+        write_set: writeSet,
+        kind: {
+          Shielded: {
+            anchor_root: Array.from(anchorRoot),
+            nullifiers: [Array.from(nf0), Array.from(nf1)],
+            output_commitments: [Array.from(out0.note.commitment), Array.from(out1.note.commitment)],
+            encrypted_notes: [out0.encrypted, out1.encrypted],
+            attached_value_commitment: Array.from(valCm),
+            disclosed_value: null,
+            fee,
+            caller_tag: Array.from(callerTag),
+            target_contract: null,
+            deploy_salt: Array.from(deploySalt),
+            payload: Array.from(bytecode),
+          },
+        },
+      },
+      witness: {
+        Shielded: {
+          version: SHIELDED_STARK_PROOF_VERSION,
+          stark_proof: Array.from(hexToBytes(proveResp.proof_hex)),
+        },
+      },
+    };
+  } finally {
+    valBlind.fill(0);
+    tagSalt.fill(0);
     zkBlindingSeed.fill(0);
     out0?.note.blinding.fill(0);
     out0?.note.shared_secret.fill(0);

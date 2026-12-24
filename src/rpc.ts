@@ -758,13 +758,56 @@ async function checkResponse(res: Response, path: string): Promise<void> {
   throw new FortitudeHttpError(res.status, message, delay);
 }
 
+export interface FortitudeRpcClientOptions {
+  apiKey?: string;
+  /**
+   * Maximum automatic retries on transient HTTP `503` responses without a `Retry-After` header
+   * (such as `"waiting for current quorum and complete history"`). Defaults to `3`; set `0` to disable.
+   * Rate-limit (`429`), explicit `Retry-After` backoffs, and non-idempotent `/faucet` writes are never retried.
+   */
+  retry503Attempts?: number;
+  /** Base delay in milliseconds for transient `503` exponential backoff (default `200`, capped at `2000`). */
+  retry503DelayMs?: number;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error("Aborted"));
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error("Aborted"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export class FortitudeRpcClient {
   public readonly rpcUrl: string;
   private readonly apiKey?: string;
+  private readonly retry503Attempts: number;
+  private readonly retry503DelayMs: number;
 
-  constructor(rpcUrl = DEFAULT_TESTNET_RPC_URL, options: { apiKey?: string } = {}) {
+  constructor(rpcUrl = DEFAULT_TESTNET_RPC_URL, options: FortitudeRpcClientOptions = {}) {
     this.rpcUrl = rpcUrl.replace(/\/+$/, "");
     this.apiKey = options.apiKey;
+    const attempts = options.retry503Attempts ?? 3;
+    if (!Number.isInteger(attempts) || attempts < 0 || attempts > 20) {
+      throw new RangeError("retry503Attempts must be an integer in 0..=20");
+    }
+    const delayMs = options.retry503DelayMs ?? 200;
+    if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > 60_000) {
+      throw new RangeError("retry503DelayMs must be an integer in 0..=60000");
+    }
+    this.retry503Attempts = attempts;
+    this.retry503DelayMs = delayMs;
   }
 
   private headers(json = false): Record<string, string> {
@@ -774,20 +817,64 @@ export class FortitudeRpcClient {
     return h;
   }
 
-  private async get<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers(), signal });
-    await checkResponse(res, path);
-    return parseJsonSafeBigInt<T>(await res.text());
+  private async get<T>(
+    path: string,
+    signal?: AbortSignal,
+    opts?: { retry503?: boolean }
+  ): Promise<T> {
+    const maxRetries = opts?.retry503 === false ? 0 : this.retry503Attempts;
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers(), signal });
+      try {
+        await checkResponse(res, path);
+        return parseJsonSafeBigInt<T>(await res.text());
+      } catch (err) {
+        const canRetry =
+          attempt < maxRetries &&
+          !signal?.aborted &&
+          err instanceof FortitudeHttpError &&
+          err.status === 503 &&
+          err.retryAfterMs === undefined;
+        if (!canRetry) throw err;
+        const delay = Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
+        await sleepAbortable(delay, signal);
+      }
+    }
   }
 
-  private async post<T>(path: string, body: unknown): Promise<T> {
-    const res = await fetch(`${this.rpcUrl}${path}`, {
-      method: "POST",
-      headers: this.headers(true),
-      body: stringifyJsonWithBigInt(body),
-    });
-    await checkResponse(res, path);
-    return parseJsonSafeBigInt<T>(await res.text());
+  private async post<T>(
+    path: string,
+    body: unknown,
+    opts?: { retry503?: "read" | "quorum_only" | "never"; signal?: AbortSignal }
+  ): Promise<T> {
+    const mode = opts?.retry503 ?? "never";
+    const maxRetries = mode === "never" ? 0 : this.retry503Attempts;
+    const serialized = stringifyJsonWithBigInt(body);
+    for (let attempt = 0; ; attempt++) {
+      const res = await fetch(`${this.rpcUrl}${path}`, {
+        method: "POST",
+        headers: this.headers(true),
+        body: serialized,
+        signal: opts?.signal,
+      });
+      try {
+        await checkResponse(res, path);
+        return parseJsonSafeBigInt<T>(await res.text());
+      } catch (err) {
+        const isTransient503 =
+          err instanceof FortitudeHttpError &&
+          err.status === 503 &&
+          err.retryAfterMs === undefined &&
+          (mode === "read" ||
+            (mode === "quorum_only" &&
+              err.message.toLowerCase().includes("waiting for current quorum")));
+        if (attempt >= maxRetries || opts?.signal?.aborted || !isTransient503) {
+          throw err;
+        }
+        const delay = Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
+        await sleepAbortable(delay, opts?.signal);
+      }
+    }
   }
 
   private static validateNonNegInt(value: number, name: string): string {
@@ -850,7 +937,8 @@ export class FortitudeRpcClient {
       while (Date.now() < deadline && !controller.signal.aborted) {
         let delay = pollMs;
         try {
-          return await this.getReceipt(txHashHex, controller.signal);
+          const h = FortitudeRpcClient.validateHexPathParam(txHashHex, "txHashHex");
+          return await this.get<TxReceipt>(`/receipt/${h}`, controller.signal, { retry503: false });
         } catch (err) {
           if (controller.signal.aborted) break;
           if (err instanceof FortitudeHttpError) {
@@ -874,11 +962,15 @@ export class FortitudeRpcClient {
     calldata: Uint8Array,
     callerTagHex?: string
   ): Promise<Uint8Array> {
-    const res = await this.post<{ output_hex: string }>("/call", {
-      to: contractAddress,
-      data_hex: bytesToHex(calldata),
-      caller_tag_hex: callerTagHex,
-    });
+    const res = await this.post<{ output_hex: string }>(
+      "/call",
+      {
+        to: contractAddress,
+        data_hex: bytesToHex(calldata),
+        caller_tag_hex: callerTagHex,
+      },
+      { retry503: "read" }
+    );
     return hexToBytes(res.output_hex);
   }
 
@@ -1073,7 +1165,7 @@ export class FortitudeRpcClient {
   submitTx(
     envelope: TxEnvelope | ShieldedTxEnvelope
   ): Promise<{ tx_hash: string; relayed?: boolean }> {
-    return this.post("/tx", envelope);
+    return this.post("/tx", envelope, { retry503: "quorum_only" });
   }
 
   getFaucetInfo(): Promise<FaucetInfo> {

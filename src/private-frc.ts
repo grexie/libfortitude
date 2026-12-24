@@ -338,14 +338,20 @@ export class ShieldedMapTree {
 // Canonical Algebraic Helpers for All 5 Private FRC Standards
 // ================================================================================================
 
+/** Parses either a `fort1...` Bech32m address, 64-char hex string, or 32-byte `Uint8Array`. */
+function parseAddressOrBytes32(v: Uint8Array | string, label = "address"): Uint8Array {
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed.toLowerCase().startsWith("fort1")) {
+      return decodeFortAddress(trimmed);
+    }
+    return parseBytes32(trimmed, label);
+  }
+  return parseBytes32(v, label);
+}
+
 export function contractAddressKoalaDigest(contractAddress: string | Uint8Array): Uint8Array {
-  const raw =
-    typeof contractAddress === "string"
-      ? contractAddress.trim().toLowerCase().startsWith("fort1")
-        ? decodeFortAddress(contractAddress.trim())
-        : parseBytes32(contractAddress, "contractAddress")
-      : parseBytes32(contractAddress, "contractAddress");
-  return zkPoseidon2HashBytes(raw);
+  return zkPoseidon2HashBytes(parseAddressOrBytes32(contractAddress, "contractAddress"));
 }
 
 /**
@@ -1261,6 +1267,7 @@ export function encodeFrc4634Init(params: {
   symbol: string;
   decimals: number;
   iconUrl: string;
+  /** Underlying asset contract address (`fort1...` Bech32m, 64-char hex, or 32-byte `Uint8Array`). */
   asset: Uint8Array | string;
   stewardCommitment: Uint8Array | string;
   chainId: bigint | number;
@@ -1271,7 +1278,7 @@ export function encodeFrc4634Init(params: {
     encodeFip4String(params.symbol),
     new Uint8Array([assertU8(params.decimals, "decimals")]),
     encodeFip4String(params.iconUrl),
-    parseBytes32(params.asset, "asset"),
+    parseAddressOrBytes32(params.asset, "asset"),
     parseCanonicalDigest(params.stewardCommitment, "stewardCommitment"),
     u64le(assertPositiveU64(params.chainId, "chainId"))
   );

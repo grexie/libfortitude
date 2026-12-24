@@ -1,13 +1,14 @@
 # libfortitude
 
-Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...` / checksummed `forts2:...`), Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FRC-20 / FIP-4** ABI, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com) **v0.5.1**.
+Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...` / checksummed `forts2:...`), Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FIP-114 Level 2** private FRC circuits & ABIs (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `FRC-4634`), **FRC-20 / FIP-4** ABI, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com) **v0.5.3 / v0.5.4**.
 
 ## Features
 
-- **Protocol V8 KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`forts2:...` / `forts1:...`) and anonymous `FRC-20` contract calls (`tag32`). Non-anonymous public transactions are disabled at the network level.
-- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8 KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output.
+- **Protocol V9 KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`buildShieldedTransferTx`), anonymous contract deployments (`buildShieldedDeployTx`), and anonymous contract invocations (`buildShieldedContractCallTx`). Non-anonymous public transactions are disabled at the network level.
+- **Bundled `FIP-114` Level 2 Private FRC Suite (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `FRC-4634`)**: Ships precompiled `*.circuits.json` descriptors (`FRC34_CIRCUITS`, `FRC734_CIRCUITS`, `FRC3455_CIRCUITS`, `FRC2634_CIRCUITS`, `FRC4634_CIRCUITS`, `getStandardFrcCircuit`) and compiled `contracts/*.solid` artifacts alongside `proveForlicaCircuit`, `ShieldedMapTree`, and full calldata encoders (`encodeFrc4634Init` accepts `fort1...` Bech32m addresses directly).
+- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8/V9 KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output.
 - **Pinned-Roster Finality & Local Note-Tree Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `verifyReceiptDetailed`, `computeLocalNoteMerklePath`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback, `fort:rcpt:v3:` eventful receipts, and BigInt-safe `u128` RPC JSON parsing.
-- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet.fortitude.grexie.com` (Chain ID `4314`, Protocol V8).
+- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet.fortitude.grexie.com` (Chain ID `4314`, Protocol V9), with short automatic backoff retries on transient HTTP `503` quorum-readiness responses.
 
 ## Quick Start
 
@@ -91,5 +92,4 @@ provided, `retryAfterMs`. This includes non-JSON responses from the edge.
 `waitForReceipt` bounds the entire read loop including an in-flight fetch.
 It waits at least the indicated delay or stops if that delay exceeds the
 remaining deadline. A timeout does not establish that a transfer failed.
-Check its hash before deciding what to do. The client never retries a POST
-or switches to another endpoint to avoid a limit.
+Check its hash before deciding what to do. Transient HTTP `503` responses without `Retry-After` (such as `"waiting for current quorum and complete history"`) are automatically retried with short exponential backoff on `GET`, read-only `POST /call`, and quorum-readiness-rejected `POST /tx` (configurable via `retry503Attempts` and `retry503DelayMs`). The client never retries `429`, explicit `Retry-After` backoffs, `/faucet` writes, or ambiguous non-quorum `POST /tx` errors, and never switches endpoints to bypass a limit.

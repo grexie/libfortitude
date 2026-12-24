@@ -1,0 +1,1735 @@
+[
+  {
+    "function_name": "shieldedMint",
+    "signature": "shieldedMint(bytes32,uint128,bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0x43c13bd5",
+    "verifier_id_hex": "a9f1f0eb758b77b00688206bf121e61b191f652940660d9366115ed4c602ce3b",
+    "descriptor_hex": "46544c32445330310807010067a91b566fc12a8faea1a5fc4658d5b55cd3dd7a43a0f35a666b030cbec0a9a990155870a7dbb448ce12c02b5507695fc383a03e3ad2ea779cc32d00e3b01c48839e3c6e07790205b58a962226cf5a3e826e272d00454d1503b7ed72ca135b320acf8b6d51c2f67c5051e76db0f4ab7d9c593f66de28d615e0ada26cafef312273a72105ad16ca322b9540359a98283331f244659ca5110786240a39acadd617209c3e2f62193e3620cbe3168719a91141de3135dd20d37d6b2cdf5b26757164f4fa87505bbab40ea67a380c6a09035bfd3a1c0e467fe37864d00832c3f600347deb1a5cab8f2c01e0274b1fbd2c4f0746d9fe1991595558b83eb97cc096486a24126c5e50c8b45b194d147bae87c1368053a4362a59de2b0e3de14f4a238933662832699d91c75b0cf95b05307f761b0da312197e2a3858f9d83e344a0f0d3c20a19e743d5aaa387a6a4c688c82b21bb7a7b93079c59102ceebc83abcaf0058fe70b50ad7d2b2357e31bf725a912d1fdaa14a28f889f921f1962f48d3fd6d14e7882c208adacd71138f7d61cb462a2ae7c70f366fa59076d74acb52d21cbb38caf4c1136a53232e11cf246f85aa294b041aea1775c8710cd38d641aa351bf77e57489743126dc2b0eec150e1afabf08228fc7497b99e63718623245928eab39b4f6fc0c101a6370ee8f5e327b0c3d4e5f38a80e65d58c1ba8fae11077411c71baee536d8376b93dcdb0031e8a0c53292ef1ab3c5a7d323a2a1f0417b70efc35",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 7,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "minterComm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "mintNf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm0"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm1"
+        }
+      },
+      {
+        "Uint128Limbs": {
+          "param_name": "amount"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "minterSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "mintNonce",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outMap0",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outSlot0",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth0",
+          "witness_idx": 3
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind0",
+          "witness_idx": 4
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valOut0",
+          "val_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outMap1",
+          "witness_idx": 5
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outSlot1",
+          "witness_idx": 6
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth1",
+          "witness_idx": 7
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind1",
+          "witness_idx": 8
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valOut1",
+          "val_idx": 1
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "__pub_amount",
+          "val_idx": 2
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC34::shieldedMint",
+      "log_rows": 8,
+      "num_public_blocks": 7,
+      "num_witness_digests": 9,
+      "num_merkle_paths": 0,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 0,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923463,
+            "inputs": [
+              {
+                "Pub": 2
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 2
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 3
+              },
+              {
+                "Val": 0
+              },
+              {
+                "Witness": 4
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 3,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 2
+              },
+              {
+                "Witness": 5
+              },
+              {
+                "Witness": 6
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 7
+              },
+              {
+                "Val": 1
+              },
+              {
+                "Witness": 8
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 4,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Val": 2
+            },
+            "out_reg": null,
+            "bind_pub": 5,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "U128LinearEq": {
+            "coeffs": [
+              -1,
+              -1,
+              1,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "const_limb0": 0
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 6
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedTransfer",
+    "signature": "shieldedTransfer(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0xa713f86c",
+    "verifier_id_hex": "29efd24e035942ce96d4fddc1dec090b5ada5743b3cf3be37a17143b56271547",
+    "descriptor_hex": "46544c32445330310a0704008c1da52d15b177e5184f3a342ff883a2d72ee20ab0a6dfff98493eaa84f51cbdd57ad612ab934f1bac9f1e1cbbf0596d6b821e2e1cd99a1806aebb7b55a8aa3c13e2a222fd19d1082488ce2c6c8492634b7c4779759fa63ea2b28c5adeeb8f3c404ccc01ebbb1f3a92f5b71401f95c0ede9d2930fde36b5cf9c5b55f82705d4355c0e97054d2c90bf634bc2483b533223c51fb06034561373ce9382032a1543b18dc6b04f44d344169ed5d7bb22c925abdc78e781a30030b1f3ee413418a5e6952648808c54f2527ecfce808644bb541946ca23f53ef2f32e98e95354e591f0453ad5f655cac0a401546970dac4ccc478db3bf2d2d138d02d7732711364b9a7de1a3c56114d97041696add6259c0624838aaed263acc0726dff6d046756eea579a71784663cb601ff8786166891527596aa33f60767151683f346e0df4ab4e260dbfa64b8775684a5cb8c9398c8f713c8768641e932b686a2217b00563724a5020973716bcc1156f16c0b520d21eda6df24fa16d4d882e12335df2028702307d7f1ae449688fdf4a70c93512ce3ab83f0ce07c3fc985f40a91864c3571cfea658b8f807d89b4f64faaca3400b76e886afce7ad3f9bef04409f27bf28d9ada747fe27880a90c420001be98551d707684e8b282c708a98f90aa4fd4a2d3aebb969eea2ad696fa0e6037ee15d480cd6a22443c36d0396ed033a5bb6e85260fe0f4e6b7bfa40887cb935e1e3bc32b430f65442e9c7357cd3ba032fcc487c614eb42b",
+    "log_rows": 10,
+    "proof_weight": 4,
+    "num_public_blocks": 7,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf0"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf1"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm0"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm1"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "ActiveBool": {
+          "name": "active1"
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweak0",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "map0",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slot0",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blind0",
+          "witness_idx": 3
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valIn0",
+          "val_idx": 0
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "path0",
+          "path_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweak1",
+          "witness_idx": 4
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "map1",
+          "witness_idx": 5
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slot1",
+          "witness_idx": 6
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blind1",
+          "witness_idx": 7
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valIn1",
+          "val_idx": 1
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "path1",
+          "path_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outMap0",
+          "witness_idx": 8
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outSlot0",
+          "witness_idx": 9
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth0",
+          "witness_idx": 10
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind0",
+          "witness_idx": 11
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valOut0",
+          "val_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outMap1",
+          "witness_idx": 12
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outSlot1",
+          "witness_idx": 13
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth1",
+          "witness_idx": 14
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind1",
+          "witness_idx": 15
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valOut1",
+          "val_idx": 3
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC34::shieldedTransfer",
+      "log_rows": 10,
+      "num_public_blocks": 7,
+      "num_witness_digests": 16,
+      "num_merkle_paths": 2,
+      "ops": [
+        {
+          "ZeroValIfInactive": {
+            "val_idx": 1
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 3
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Val": 0
+              },
+              {
+                "Witness": 3
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923460,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 4
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertEq": {
+            "lhs": {
+              "Reg": 2
+            },
+            "rhs": {
+              "Pub": 1
+            },
+            "only_if_active": false
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 4
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 4
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 5
+              },
+              {
+                "Witness": 6
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Reg": 3
+              },
+              {
+                "Val": 1
+              },
+              {
+                "Witness": 7
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923460,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 4
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertEq": {
+            "lhs": {
+              "Reg": 1
+            },
+            "rhs": {
+              "Pub": 3
+            },
+            "only_if_active": false
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 4
+            },
+            "path_idx": 1,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": 2
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 8
+              },
+              {
+                "Witness": 9
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 10
+              },
+              {
+                "Val": 2
+              },
+              {
+                "Witness": 11
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 4,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 12
+              },
+              {
+                "Witness": 13
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 14
+              },
+              {
+                "Val": 3
+              },
+              {
+                "Witness": 15
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 5,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertNeq": {
+            "lhs": {
+              "Reg": 2
+            },
+            "rhs": {
+              "Reg": 1
+            }
+          }
+        },
+        {
+          "U128LinearEq": {
+            "coeffs": [
+              1,
+              1,
+              -1,
+              -1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "const_limb0": 0
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 6
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedBurn",
+    "signature": "shieldedBurn(bytes32,bytes32,bytes32,bytes32,bytes32,uint128,bytes32,bytes,bytes)",
+    "selector": "0x104c58b4",
+    "verifier_id_hex": "eb6b5926a9ae0fe2cf57f7eae0c2b4627c24bfa582f0609ebbc2b323f3ffd93f",
+    "descriptor_hex": "46544c32445330310a0704001eab37b37749fa9284ccbd28e27d80bd518a275d47ae81596d684bbaad8799f514b69e586351b5523a04434b0843ae59345f337252c27d3556cea5204133cf067dabf10d43f4fb6550a0345f8651fd2ae05c0c46502b260ce5bd98582081622d1d655705e3412f2656e046453f7d3a4acaebae4d0badcb5f23aff66ef410ff638f9d6249a05c9e6aad624a32315e282eea8e221d02e75c2dd232e5408506eb37030f525fd7c9c54074d24f623fc7f14ea97d3a2cf034374a3a146f43a207a15931215010fc52e14244407029c8d1371e661d8527023d2453dda2ad71336ab52ac7f9bc0dadff3b6018d48736ea332b3eb27e2166916e8b370fd4ed339853b45f7479050b712fa741a555a4515cbb183237c8ac02a95db265e51a325854b785549df8df252178645e1693ca5e2fe5237cf806221f68fc1d6292ccdc62b1ae2023bae37e12e7eb5e1a795af52320e87b09452f3d297803ff0c752de82b53b7507d0005d10642948225445fdf4eb20594174a74c17dce1e1f36e4f7db20c3a26720242d5615bc22935c7033ea731e73e210ecad630eb751652cc5aa7f5e2c79a4572170233bf92ef238a6e2fe158956af7188e2536722a58b5eeb3f356babac44152eded93ae081fb05dd7bed6e9d61651d4f51880ad7e23c50871f7263b3a4122086761a3ed89d6f10a7ff5d156ab8160bb89922310258f244a2c1b34ebfc9af59f6ae7418b90a93741ab9b20b1474d75304f74a37ca991b2478fb76638e8aeb01",
+    "log_rows": 10,
+    "proof_weight": 4,
+    "num_public_blocks": 7,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf0"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf1"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "changeCm"
+        }
+      },
+      {
+        "Uint128Limbs": {
+          "param_name": "burnAmount"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "ActiveBool": {
+          "name": "active1"
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweak0",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "map0",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slot0",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blind0",
+          "witness_idx": 3
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valIn0",
+          "val_idx": 0
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "path0",
+          "path_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweak1",
+          "witness_idx": 4
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "map1",
+          "witness_idx": 5
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slot1",
+          "witness_idx": 6
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blind1",
+          "witness_idx": 7
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valIn1",
+          "val_idx": 1
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "path1",
+          "path_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "changeMap",
+          "witness_idx": 8
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "changeSlot",
+          "witness_idx": 9
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "changeStealth",
+          "witness_idx": 10
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "changeBlind",
+          "witness_idx": 11
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valChange",
+          "val_idx": 2
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "__pub_burnAmount",
+          "val_idx": 3
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC34::shieldedBurn",
+      "log_rows": 10,
+      "num_public_blocks": 7,
+      "num_witness_digests": 12,
+      "num_merkle_paths": 2,
+      "ops": [
+        {
+          "ZeroValIfInactive": {
+            "val_idx": 1
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 3
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Val": 0
+              },
+              {
+                "Witness": 3
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923460,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 4
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertEq": {
+            "lhs": {
+              "Reg": 2
+            },
+            "rhs": {
+              "Pub": 1
+            },
+            "only_if_active": false
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 4
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 4
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 5
+              },
+              {
+                "Witness": 6
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Reg": 3
+              },
+              {
+                "Val": 1
+              },
+              {
+                "Witness": 7
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923460,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 4
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertEq": {
+            "lhs": {
+              "Reg": 1
+            },
+            "rhs": {
+              "Pub": 3
+            },
+            "only_if_active": false
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 4
+            },
+            "path_idx": 1,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": 2
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 8
+              },
+              {
+                "Witness": 9
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923459,
+            "inputs": [
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 10
+              },
+              {
+                "Val": 2
+              },
+              {
+                "Witness": 11
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 4,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "AssertNeq": {
+            "lhs": {
+              "Reg": 2
+            },
+            "rhs": {
+              "Reg": 1
+            }
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Val": 3
+            },
+            "out_reg": null,
+            "bind_pub": 5,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "U128LinearEq": {
+            "coeffs": [
+              1,
+              1,
+              -1,
+              -1,
+              0,
+              0,
+              0,
+              0
+            ],
+            "const_limb0": 0
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 6
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedMapCreate",
+    "signature": "shieldedMapCreate(bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0xe671e96f",
+    "verifier_id_hex": "a3be4bb671c6fd143157bad00ab4214bfd87be2ac33b8b6bebb6a0494b874b2f",
+    "descriptor_hex": "46544c324453303108040100e9efcbc0e74377d3dc708755826626e3dfa5f68a8a48439b837b583e8cef3db82402b51e8e35bd44f5ba7a13376ec841a2583c1f058dee5b47af7e7a89031f6a4f5af07e5e750e1a573def27de1343198c4c37609facab559898a13139de4e411ce2f93d789e2b360866e4464b2cf35e43a871221ae8717d3a3462710e0ea5115245ed5ba843724aec9d5e6e5397e12b40d75a311caaf139c03e8b5af3609e0d5a268404c90d882560181d73ef2cc25c7bda011a131b5010b2371355457a75292ee43b7853d6ee253ad6c76cf5ff7348d68c6463e9eae44fcd11480b4504392f7e4232663738ec27cc061a60922b025240724b280c8e377626f4901bfa15e42d8ca6bc3739b45801668b3a7982e15b53213a6e5417b6495481ecce0802c87b3d05a4e7776aaf9e6731532d246731277c2b470f60c02fb51b619de1209c40531420aa220995d572325bcb17531a34316527febc43eeea3564de49563145b98c05be6e7711b25daf2cb605c8235fb494310734281e99aecf58de4a1e54aa537033209b5c1981dea92f58d0cc691b17932c8031506877e91239895f0a0a0efe293d3fb7564857a6a079316b3a79b09ec73914b20976ed3a09788413c028319fcd0b7bf03d23849e41673d09e820d2f3fc17d5e2241cffe4c253b2b1b049d3a64a0537b6b66f46eaa36393eb655b007e81225caa2d105d821a1f7089cc15ba2c890c6bcf2a5f20b6eb4ab3ce46152fe74f20eff4a226ac5bae414b42491bdbe6b141",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 4,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "initNf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "newCm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "mapId",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slotKey",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newTweak",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newValHash",
+          "witness_idx": 3
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newBlind",
+          "witness_idx": 4
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC34::shieldedMapCreate",
+      "log_rows": 8,
+      "num_public_blocks": 4,
+      "num_witness_digests": 5,
+      "num_merkle_paths": 0,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 0
+              },
+              {
+                "Witness": 1
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923464,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 2
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923461,
+            "inputs": [
+              {
+                "Reg": 2
+              },
+              {
+                "Reg": 3
+              },
+              {
+                "Witness": 3
+              },
+              {
+                "Witness": 4
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 3
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedMapUpdate",
+    "signature": "shieldedMapUpdate(bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0x38a2073f",
+    "verifier_id_hex": "13c1c3848a952ac6c0c258c50f4acce71271aae6e56f708daf7139e73df2c88e",
+    "descriptor_hex": "46544c3244533031090502000e3f083d9f96b67ab65b3fa85a307134d7654c07e1cb2aba0ea4d052b0381aa6a72e65509fdf351162484f26ef6b6d62506b8d3f50550b6baea409378086e0143797d91cc6fce261e41b1a4b93617e4f6f91eb499d7c37084285f72df365ad5302fea946e6e0372d4559300ff4a24815b629581bce410f7b9f067c48711ddf6b1ae9557c8bcc311ad797f34bd67c71080c890a5b93275a3382add17c51ad4f2f4f236b49421ef1292cb8fb376f46b671172c412ed74f0761bf46f95c5d627350faf0347ac083147a9784d7306173c04341abdc6af80f796b4d0654465704663747a589230493693aba562e173b937319cb052e2156e38a7e1356f83bc7097e7a1e708045cb6fc0058086e21189dde1422b9b2f030f79825beb66dd39c185ed0d22f4a009c0e6c30f5aec770edc99bb62893c612382dd8610381ea054f016f31351da5d28b05589342bd20e3f90f3c272cc18af28e5b5a634a5ebde5d341062694d145d2ee99b2374f31ec765f5047c5a713eb16c828a9443f4b35462c085b90b9172d03f535d0617cb29544129e90176131f830b83eb2c12fe18f732c020cf1ace420e63082185771175fb43f96d95285bf97e1ccbb8a96c6618806ae423d70fe2aa99492c3a5d106a6e7d01476a361f7a28d377ba4563676686eb65c4bc1e140e236f586636986969f4f770f6215b04f793c94d1eff823126637c33eda0e51cc001df1ca41348703a87f9437ca0e94f27211c1540e4ee78e79278035b95943c",
+    "log_rows": 9,
+    "proof_weight": 2,
+    "num_public_blocks": 5,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "prevNf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "newCm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "mapId",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "slotKey",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "prevTweak",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "prevValHash",
+          "witness_idx": 3
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "prevBlind",
+          "witness_idx": 4
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "prevPath",
+          "path_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newTweak",
+          "witness_idx": 5
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newValHash",
+          "witness_idx": 6
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "newBlind",
+          "witness_idx": 7
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC34::shieldedMapUpdate",
+      "log_rows": 9,
+      "num_public_blocks": 5,
+      "num_witness_digests": 8,
+      "num_merkle_paths": 1,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923458,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 0
+              },
+              {
+                "Witness": 1
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923461,
+            "inputs": [
+              {
+                "Reg": 2
+              },
+              {
+                "Reg": 3
+              },
+              {
+                "Witness": 3
+              },
+              {
+                "Witness": 4
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923460,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 4
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 4
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 5
+              }
+            ],
+            "out_reg": 0,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923461,
+            "inputs": [
+              {
+                "Reg": 2
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Witness": 6
+              },
+              {
+                "Witness": 7
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 3,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 4
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  }
+]

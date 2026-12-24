@@ -1,5 +1,6 @@
 export * from "./abi.js";
 export * from "./archive.js";
+export * from "./circuits.js";
 export * from "./committee.js";
 export * from "./crypto.js";
 export * from "./frc20.js";

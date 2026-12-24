@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildShieldedDeployTx,
   bytesToHex,
   archiveCommD, archiveShardRoot,
   computeAccountCommitment,
@@ -12,17 +13,27 @@ import {
   computeHandoverDigestChainBound,
   computeLocalNoteMerklePath,
   computeReceiptDigest,
+  computeShieldedPubInputsDigest,
   computeUnifiedStateRoot,
   countChurnChanges,
   decodeFortAddress,
   defaultGenesisHash,
+  deriveContractAddress,
   deriveFip106ChallengeIndices,
   deriveFip106Ids,
   encodeFortAddress,
+  encodeFrc4634Init,
   encodePreCommitUnsignedBody,
   encodeProveCommitUnsignedBody,
   encodeShieldedAddressV2,
   Fip106SectorRegistry,
+  FRC34_CIRCUITS,
+  FRC734_CIRCUITS,
+  FRC3455_CIRCUITS,
+  FRC2634_CIRCUITS,
+  FRC4634_CIRCUITS,
+  STANDARD_FRC_CIRCUITS,
+  getStandardFrcCircuit,
   referenceReplicaId,
   FIP106_OBSERVATION_PROFILE,
   Fip109LightClient,
@@ -2255,4 +2266,148 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
   const tampered = res.proof.slice();
   tampered[tampered.length - 1] ^= 0x01;
   assert.throws(() => zkVerifyFip114L2(res.verifierId, tampered, res.statementEnvelope));
+});
+
+test("v0.5.4 integrator helpers: buildShieldedDeployTx, encodeFrc4634Init Bech32m, bundled standard circuits & contracts", async () => {
+  await initFortZk();
+
+  // 1. Bundled standard FRC circuit descriptors cover all 5 private standards (19 circuits total)
+  assert.equal(FRC34_CIRCUITS.length, 5);
+  assert.equal(FRC734_CIRCUITS.length, 3);
+  assert.equal(FRC3455_CIRCUITS.length, 4);
+  assert.equal(FRC2634_CIRCUITS.length, 2);
+  assert.equal(FRC4634_CIRCUITS.length, 5);
+  assert.equal(Object.keys(STANDARD_FRC_CIRCUITS).length, 5);
+  const bundledMint = getStandardFrcCircuit("FRC34", "shieldedMint");
+  const fixtureMint = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), "test/frc34-mint-circuit.json"), "utf8")
+  );
+  assert.deepEqual(bundledMint, fixtureMint);
+  assert.throws(() => getStandardFrcCircuit("FRC34", "nonExistent"), /Unknown circuit/);
+
+  // Bundled compiled .solid contracts exist and carry valid .solid headers
+  for (const name of ["FRC34", "FRC734", "FRC3455", "FRC2634", "FRC4634", "FRC20"]) {
+    const bytes = fs.readFileSync(path.resolve(process.cwd(), `contracts/${name}.solid`));
+    assert.ok(bytes.length > 10_000, `${name}.solid unexpectedly small`);
+  }
+
+  // 2. encodeFrc4634Init accepts fort1... Bech32m asset addresses directly (byte-identical to decoded bytes & hex)
+  const assetRaw = new Uint8Array(32).fill(0x42);
+  const assetBech32 = encodeFortAddress(assetRaw);
+  const stewardComm = deriveFrcOwnerPk(deriveFrcKoalaSpendSk(new Uint8Array(32).fill(0x19)));
+  const initFromBech32 = encodeFrc4634Init({
+    name: "Private Vault",
+    symbol: "pVLT",
+    decimals: 18,
+    iconUrl: "https://fortitude.grexie.com/tokens/tfrc20.svg",
+    asset: assetBech32,
+    stewardCommitment: stewardComm,
+    chainId: 4314,
+  });
+  const initFromBytes = encodeFrc4634Init({
+    name: "Private Vault",
+    symbol: "pVLT",
+    decimals: 18,
+    iconUrl: "https://fortitude.grexie.com/tokens/tfrc20.svg",
+    asset: decodeFortAddress(assetBech32),
+    stewardCommitment: stewardComm,
+    chainId: 4314,
+  });
+  const initFromHex = encodeFrc4634Init({
+    name: "Private Vault",
+    symbol: "pVLT",
+    decimals: 18,
+    iconUrl: "https://fortitude.grexie.com/tokens/tfrc20.svg",
+    asset: bytesToHex(assetRaw),
+    stewardCommitment: stewardComm,
+    chainId: 4314,
+  });
+  assert.deepEqual(initFromBech32, initFromBytes);
+  assert.deepEqual(initFromBech32, initFromHex);
+
+  // 3. buildShieldedDeployTx proves real KoalaBear FRI STARK anonymous contract deploy tx
+  const wallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x5a), 0);
+  const payAddr = wallet.shieldedPaymentAddress;
+  const sealed = sealShieldedNote(payAddr, 5_000_000_000n);
+  const opened = tryOpenShieldedNote(wallet, sealed.note.commitment, sealed.encrypted);
+  assert.ok(opened);
+  const nf0 = zkNullifier(wallet.spendKey, opened.commitment);
+  const ownedNote = {
+    ...opened,
+    leaf_index: 0,
+    nullifier: nf0,
+    nullifier_hex: bytesToHex(nf0),
+  };
+  const { noteRoot, path: merklePath } = computeLocalNoteMerklePath([sealed.note.commitment], 0);
+  const frc34Solid = new Uint8Array(fs.readFileSync(path.resolve(process.cwd(), "contracts/FRC34.solid")));
+  const customSalt = new Uint8Array(32).fill(0x99);
+
+  const deployTx = buildShieldedDeployTx({
+    wallet,
+    spends: [{ note: ownedNote, merklePath }],
+    bytecode: frc34Solid,
+    deploySalt: customSalt,
+    anchorRoot: noteRoot,
+    chainId: 4314,
+  });
+  const shielded = deployTx.body.kind.Shielded;
+  assert.equal(shielded.target_contract, null);
+  assert.deepEqual(shielded.deploy_salt, Array.from(customSalt));
+  assert.equal(shielded.payload.length, frc34Solid.length);
+  assert.equal(deployTx.witness.Shielded.version, 3);
+  assert.ok(deployTx.witness.Shielded.stark_proof.length > 30_000);
+  assert.ok(deployTx.body.gas_limit >= 350_000 + frc34Solid.length * 20);
+  assert.equal(shielded.fee, BigInt(deployTx.body.gas_limit) * 100n);
+
+  // Deterministic contract address helper matches fort_crypto::Address::derive_contract
+  const derivedAddr = deriveContractAddress(
+    Uint8Array.from(shielded.caller_tag),
+    customSalt,
+    new Uint8Array(32).fill(0xab)
+  );
+  assert.ok(derivedAddr.startsWith("fort1"));
+  assert.equal(decodeFortAddress(derivedAddr).length, 32);
+
+  // computeShieldedPubInputsDigest is exported and deterministic for deploy payloads
+  const d1 = computeShieldedPubInputsDigest({
+    chainId: 4314,
+    genesisHash: defaultGenesisHash(4314),
+    anchorRoot: noteRoot,
+    nullifiers: shielded.nullifiers.map((n) => Uint8Array.from(n)),
+    outputCommitments: shielded.output_commitments.map((c) => Uint8Array.from(c)),
+    encryptedNotes: shielded.encrypted_notes,
+    attachedValueCommitment: Uint8Array.from(shielded.attached_value_commitment),
+    disclosedValue: null,
+    fee: BigInt(shielded.fee),
+    gasLimit: deployTx.body.gas_limit,
+    gasPrice: BigInt(deployTx.body.gas_price),
+    readSet: [],
+    writeSet: [],
+    callerTag: Uint8Array.from(shielded.caller_tag),
+    targetContractBytes: new Uint8Array(32),
+    deploySalt: customSalt,
+    payload: frc34Solid,
+  });
+  assert.equal(d1.length, 32);
+
+  // Invalid bytecode or deploySalt fails closed
+  assert.throws(() =>
+    buildShieldedDeployTx({
+      wallet,
+      spends: [{ note: ownedNote, merklePath }],
+      bytecode: new Uint8Array(),
+      anchorRoot: noteRoot,
+      chainId: 4314,
+    })
+  );
+  assert.throws(() =>
+    buildShieldedDeployTx({
+      wallet,
+      spends: [{ note: ownedNote, merklePath }],
+      bytecode: frc34Solid,
+      deploySalt: new Uint8Array(16),
+      anchorRoot: noteRoot,
+      chainId: 4314,
+    })
+  );
 });

@@ -12,6 +12,7 @@ export const FORT_DECIMALS = 18;
 
 const te = new TextEncoder();
 const ADDR_DOMAIN_SEP = te.encode("fort:addr:v1:");
+const CONTRACT_DOMAIN_SEP = te.encode("fort:contract:v1:");
 const FORT_SIG_CONTEXT = te.encode("fort:sig:v1");
 const SPEND_PK_DOMAIN = te.encode("fort:spend-pk:v1:");
 const CALLTAG_SCOPED_DOMAIN = te.encode("fort:calltag:scoped:v1:");
@@ -204,6 +205,45 @@ export function decodeFortAddress(address: string): Uint8Array {
 
 export function deriveFortAddress(pubkey: Uint8Array): string {
   return encodeFortAddress(deriveAddressBytes(pubkey));
+}
+
+function parseRaw32(v: Uint8Array | string, label: string): Uint8Array {
+  const b = typeof v === "string" ? hexToBytes(v.trim()) : v;
+  if (b.length !== 32) throw new Error(`${label} must be 32 bytes (got ${b.length})`);
+  return b;
+}
+
+/**
+ * Deterministically derives the raw 32-byte contract address matching `fort_crypto::Address::derive_contract`:
+ * `SHA3-256("fort:contract:v1:" || deployer_tag || deploy_salt || code_hash)`.
+ */
+export function deriveContractAddressBytes(
+  deployerTag: Uint8Array | string,
+  deploySalt: Uint8Array | string,
+  codeHash: Uint8Array | string
+): Uint8Array {
+  return sha3_256(
+    concatBytes(
+      CONTRACT_DOMAIN_SEP,
+      parseRaw32(deployerTag, "deployerTag"),
+      parseRaw32(deploySalt, "deploySalt"),
+      parseRaw32(codeHash, "codeHash")
+    )
+  );
+}
+
+/**
+ * Deterministically derives the Bech32m `fort1...` contract address matching `fort_crypto::Address::derive_contract`.
+ * Note: `codeHash` is `sha3256(componentBytes)` (for raw `.wasm` component bytes, `sha3256(wasmBytes)`; for `.solid`
+ * envelopes, the node unwraps the envelope's inner Wasm component before hashing and returns the exact
+ * `deployed_contract` address in `TxReceipt`).
+ */
+export function deriveContractAddress(
+  deployerTag: Uint8Array | string,
+  deploySalt: Uint8Array | string,
+  codeHash: Uint8Array | string
+): string {
+  return encodeFortAddress(deriveContractAddressBytes(deployerTag, deploySalt, codeHash));
 }
 
 /**

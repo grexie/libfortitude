@@ -1,0 +1,512 @@
+[
+  {
+    "function_name": "shieldedMintNFT",
+    "signature": "shieldedMintNFT(bytes32,bytes32,bytes32,bytes32,string,bytes32,bytes,bytes)",
+    "selector": "0x8719d78d",
+    "verifier_id_hex": "1100adaac49882cbc1af3fb606203ed461f3d60966906860581aad34e02d5dcc",
+    "descriptor_hex": "46544c324453303108050100a85fcb66cc2e13f4da27507ec83b949f119fdd0a820280f1df4b4d082b64012828bcdc7e71122d2be7559a6bba43ca305b51830639a4df2b1afbc37469424761f2f75b489716313c850f460d72e03a0b18765f1df163910a7488b27c172fdf2f89ab8b3d5aa685777755c62d8563145680717e4b1511a12e95e94238c825ff7cde424a2972cf554dc952da752a3ba7081a8ebc718a84a743a0750f2c6ec7774f07ae2f5aee23d978efa7bc0e18008a46c8770372ef685b703a2a477071a7505c3a28b05ee8ad540103ec5b3ee3becc3be2df154a60526e14a95553004989252e0eb3693927199625844abe1c7d09cf4e0e8c157819fcbd2e51fcaf0a05134a08ecf26105314d0e5a0d574b34bd8cc363255f4d786f207656bada6553caca1c4594b6a57507e72c3f006a3578d19dcc6409f35f43009f0302db67f3356870273397e06a431ba16e0a32b57c76298f0d74930d122dc3692148b329d90b18cb484d58cc564168907465c380ce55422a7712000d9d032778e330c45b9d769c69de61d1af74104eef99167056ac16e8393f4f9fe967134fb59b7b0e8bfc04c0719d7577d654579a17674cdd621151645e055f82d56874c3144d7c32226b458e2cef0a99f5625f6ac02d56593c4a16ec8876691577ca070444611430465b377b5702627c69123c6e7d0141b9eca944126ed76023e8b21d86b5e66f4b33291f90b3790af1abb25fddd9b522a3ae105f7854a57e830baa11bd69b70e15c61a22fe206f45",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 5,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "minterComm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "tokenIdHash"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "WitnessDigest": {
+          "name": "minterSk",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "metaHash",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind",
+          "witness_idx": 3
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC734::shieldedMintNFT",
+      "log_rows": 8,
+      "num_public_blocks": 5,
+      "num_witness_digests": 4,
+      "num_merkle_paths": 0,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 0,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924225,
+            "inputs": [
+              {
+                "Pub": 2
+              },
+              {
+                "Pub": 3
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Witness": 2
+              },
+              {
+                "Witness": 3
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 4
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedTransferNFT",
+    "signature": "shieldedTransferNFT(bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0x31347be1",
+    "verifier_id_hex": "8bc2925208a19d9217b4f9424155881a88a0fad04b6666b717f4e8021902620c",
+    "descriptor_hex": "46544c324453303108050100246fe840f42fc4240878017b3a97145c80ed4494e87d825db257a97b77bdca2ca02b97745c159264e6d11043d3b95c6392484a509ba15e78cb85d9123ef3bb744f46243458a1e9567dfb0b784d2dc17426db851105fcc46175d97b7bd2016372627db10c59429e1478985f7b1490ac073255ea458c8ba624ca2bc73ad3f6817d7b33e92f7dc4873feea0e94f345bc76f54890e1d95a81b551cec555338ad5629e668a4762031434ed31c5c19d4016b6f75ad7639162edf229693792ceb3d0b08600f4b6d23aba147e636d0639e944b731e66c22c927aff2c8c449d106e569c6668c8b36dc1ccfd405801f956d21ea43dcbe2f036a8254758fba1ef760d71280a0185dd4e7dbb884b2187f65de7f1974f1cb0f70b39605070c2f0df074c272a1f00edd940c9de23024f24156630f29e62c3a32d72550afd1c26dfbe302fffa520adfc5d6c18ee432b1d2e1c75eb26647d0bca260d93a2130be60d186d3260202ce2eaeb388cf20d4ae05d111c3fc9b7086f81984aacc7a80dd1e2190ea9bcef363fdd745e9fc7fb2bb3156d090fc9263b13245336fd75753ef235d23e1dd4dc5e874d6173294ee4207a523d780ada6f1356e28e05a3d695737009a415ce134909d27a9542d596f57571db33033ad8297c66db6617bd190d73f6cd7250f9284a505566191831f24d463b2b50649397df3f327e8a14140c1b0937560a73221f5c265887a01072d4ad0ea2588653f43e356ccb23bc58ee27324c08e5951e2ff3ee47",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 5,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "outCm"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "InitReg": {
+          "name": "tokenIdHash",
+          "reg_idx": 1
+        }
+      },
+      {
+        "InitReg": {
+          "name": "metaHash",
+          "reg_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweakIn",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blindIn",
+          "witness_idx": 1
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "pathIn",
+          "path_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outStealth",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "outBlind",
+          "witness_idx": 3
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC734::shieldedTransferNFT",
+      "log_rows": 8,
+      "num_public_blocks": 5,
+      "num_witness_digests": 4,
+      "num_merkle_paths": 1,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 3
+              },
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": 4,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924225,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 1
+              },
+              {
+                "Reg": 4
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Witness": 1
+              }
+            ],
+            "out_reg": 3,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924226,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 3
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 3
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924225,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 2
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Witness": 3
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 3,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 4
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedBurnNFT",
+    "signature": "shieldedBurnNFT(bytes32,bytes32,bytes32,bytes32,bytes)",
+    "selector": "0x723c361b",
+    "verifier_id_hex": "200a82806d8c5b377f0f0fcf0d74ecb9b1bae1efd71a6a4dae9d115b5ecced63",
+    "descriptor_hex": "46544c3244533031080401001d2e86ff7abf09718b444739fefbc224e11398ab7361148047d9b62ef5d0083b33dab266104ac83c7b281e7a50a8275b51f6800fb1771459e37ad46c5cb55d6d0b8ffd0c3b6c866ec704c077aa7512080ceed02da2afe84e227ae957b5dd5d1d388ee40866aacb7e733191216a5958713cf37d60cef96c2f2675ec2e60aa5727e472026494af1606c548a4280be9e212a5fde94550cbc4024e713664b142134cb85e65092108f00f7b0e0e39a82ebc617087f7163296262005435c4c2560960476d7451c62a08f535a484f027ded0119ff0cfc0fa0adc747acc87b178d36a136e4392f3f92c49d755b2ff0152483d22269b4ec0e63a37268a95ce671cb2b06695549e2485d904848d405d648346bce4a290b8803048b515e84cb25649c25e94e2b9527083b9d1714496484028874df5cf4c795622a7b213f6c78f30a2a34ad04a0b53f5173c86e0fd9eeb65e30d2797139df9f00921a843321a38723bbd40e0713166b5e99daba3d8ca75c4dbdf89b7d1820434be3069062a0529160c3143b756a9e3f7db56c0d6ada13362441ae4910f78e75380d2f351a8ddc7939bbff310a04db4237356ce151f45cb51f674c2338a4f0d73be037455e3cdd7650344aee738ab821681fd21c50f10f4632be8727113e295957a2be47255ce566168dd1b86304eb8a374b9f89721c63c93967420a636b08900528e67220739c521cebba4b44b8c31f4e1f6a145eba03996f78d6ad2069e03317fd8ea9269e6d734cf3bbee69",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 4,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "nf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "InitReg": {
+          "name": "spendSk",
+          "reg_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tokenIdHash",
+          "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "metaHash",
+          "witness_idx": 1
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "tweakIn",
+          "witness_idx": 2
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "blindIn",
+          "witness_idx": 3
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "pathIn",
+          "path_idx": 0
+        }
+      }
+    ],
+    "program": {
+      "name": "FRC734::shieldedBurnNFT",
+      "log_rows": 8,
+      "num_public_blocks": 4,
+      "num_witness_digests": 4,
+      "num_merkle_paths": 1,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Witness": 2
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924225,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Witness": 0
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Witness": 3
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179924226,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 0
+              },
+              {
+                "Reg": 1
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 1
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 3
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  }
+]

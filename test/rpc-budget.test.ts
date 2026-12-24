@@ -64,3 +64,90 @@ test("A18 no FRC-20 storage fallback when any view requests backoff", async (t) 
     e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
   assert.deepEqual(paths, Array(6).fill("/call"));
 });
+
+test("v0.5.4 transient 503 auto-retry recovers reads and quorum-gated submitTx without replaying writes", async (t) => {
+  const rpc = new FortitudeRpcClient("https://rpc.invalid", {
+    retry503Attempts: 2,
+    retry503DelayMs: 5,
+  });
+
+  // 1. GET /status recovers from transient 503 without Retry-After
+  let statusCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    statusCalls++;
+    if (statusCalls === 1) {
+      return Response.json(
+        { ok: false, error: "waiting for current quorum and complete history" },
+        { status: 503 }
+      );
+    }
+    return Response.json({ chain_id: 4314, height: 53, slot_ms: 300, mempool_len: 0, validator: "fort1x", state_root: "", accounts_root: "", note_root: "", nullifier_root: "" });
+  });
+  const st = await rpc.getStatus();
+  assert.equal(st.height, 53);
+  assert.equal(statusCalls, 2);
+
+  // 2. POST /call recovers from transient 503 without Retry-After
+  let callCount = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    callCount++;
+    if (callCount <= 2) {
+      return Response.json(
+        { ok: false, error: "waiting for current quorum and complete history" },
+        { status: 503 }
+      );
+    }
+    return Response.json({ output_hex: "01020304" });
+  });
+  const out = await rpc.callContract("fort1test", new Uint8Array([1, 2, 3, 4]));
+  assert.deepEqual(Array.from(out), [1, 2, 3, 4]);
+  assert.equal(callCount, 3);
+
+  // 3. POST /tx retries ONLY explicit pre-admission quorum-readiness 503, NOT ambiguous proxy 503
+  let txCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    txCalls++;
+    if (txCalls === 1) {
+      return Response.json(
+        { ok: false, error: "waiting for current quorum and complete history" },
+        { status: 503 }
+      );
+    }
+    return Response.json({ tx_hash: "aa".repeat(32) });
+  });
+  const txRes = await rpc.submitTx({} as any);
+  assert.equal(txRes.tx_hash, "aa".repeat(32));
+  assert.equal(txCalls, 2);
+
+  let ambiguousTxCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    ambiguousTxCalls++;
+    return new Response("bad gateway", { status: 503 });
+  });
+  await assert.rejects(rpc.submitTx({} as any), (e: unknown) =>
+    e instanceof FortitudeHttpError && e.status === 503);
+  assert.equal(ambiguousTxCalls, 1);
+
+  // 4. POST /faucet NEVER retries 503
+  let faucetCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    faucetCalls++;
+    return Response.json(
+      { ok: false, error: "waiting for current quorum and complete history" },
+      { status: 503 }
+    );
+  });
+  await assert.rejects(rpc.requestFaucet({ asset: "FORT_SHIELDED" }), (e: unknown) =>
+    e instanceof FortitudeHttpError && e.status === 503);
+  assert.equal(faucetCalls, 1);
+
+  // 5. retry503Attempts: 0 disables retries completely
+  const noRetry = new FortitudeRpcClient("https://rpc.invalid", { retry503Attempts: 0 });
+  let disabledCalls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    disabledCalls++;
+    return Response.json({ ok: false, error: "waiting for current quorum and complete history" }, { status: 503 });
+  });
+  await assert.rejects(noRetry.getStatus(), FortitudeHttpError);
+  assert.equal(disabledCalls, 1);
+});
