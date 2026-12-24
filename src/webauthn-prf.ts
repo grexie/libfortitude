@@ -107,20 +107,37 @@ export class WebAuthnPrfWallet {
       throw new Error("master/PRF secret must not be all-zero");
     }
     const idx = u32le(accountIndex);
-    const idSeed = shake256Xof(concatBytes(DERIV_IDENTITY_DOMAIN, prfSecret32, idx), 32);
-    const viewSeed = shake256Xof(concatBytes(DERIV_VIEWING_DOMAIN, prfSecret32, idx), 64);
-    const spendKey = shake256Xof(concatBytes(DERIV_SPEND_DOMAIN, prfSecret32, idx), 32);
+    const idInput = concatBytes(DERIV_IDENTITY_DOMAIN, prfSecret32, idx);
+    const viewInput = concatBytes(DERIV_VIEWING_DOMAIN, prfSecret32, idx);
+    const spendInput = concatBytes(DERIV_SPEND_DOMAIN, prfSecret32, idx);
+    let idSeed: Uint8Array | null = null;
+    let viewSeed: Uint8Array | null = null;
+    try {
+      idSeed = shake256Xof(idInput, 32);
+      viewSeed = shake256Xof(viewInput, 64);
+      const spendKey = shake256Xof(spendInput, 32);
 
-    const identity = mlDsa65FromSeed(idSeed);
-    const viewing = mlKem768FromSeed(viewSeed);
-    return new WebAuthnPrfWallet(accountIndex, identity, viewing, spendKey, credentialId);
+      const identity = mlDsa65FromSeed(idSeed);
+      const viewing = mlKem768FromSeed(viewSeed);
+      return new WebAuthnPrfWallet(accountIndex, identity, viewing, spendKey, credentialId);
+    } finally {
+      idInput.fill(0);
+      viewInput.fill(0);
+      spendInput.fill(0);
+      if (idSeed) idSeed.fill(0);
+      if (viewSeed) viewSeed.fill(0);
+    }
   }
 
   /** Generates a random ephemeral wallet (for local testing or browsers without WebAuthn PRF). */
   static generateRandom(accountIndex = 0): WebAuthnPrfWallet {
     const seed = new Uint8Array(32);
     globalThis.crypto.getRandomValues(seed);
-    return WebAuthnPrfWallet.fromMasterSecret(seed, accountIndex);
+    try {
+      return WebAuthnPrfWallet.fromMasterSecret(seed, accountIndex);
+    } finally {
+      seed.fill(0);
+    }
   }
 
   /** Checks whether the current browser exposes WebAuthn (`navigator.credentials`). */
@@ -182,11 +199,16 @@ export class WebAuthnPrfWallet {
     const prfSupported = Boolean(ext.prf?.enabled || ext.prf?.results?.first);
     let wallet: WebAuthnPrfWallet | undefined;
     if (ext.prf?.results?.first) {
-      wallet = WebAuthnPrfWallet.fromMasterSecret(
-        new Uint8Array(ext.prf.results.first),
-        options.accountIndex ?? 0,
-        credId
-      );
+      const prfBytes = new Uint8Array(ext.prf.results.first);
+      try {
+        wallet = WebAuthnPrfWallet.fromMasterSecret(
+          prfBytes,
+          options.accountIndex ?? 0,
+          credId
+        );
+      } finally {
+        prfBytes.fill(0);
+      }
     }
     return { credentialIdBase64Url: credId, prfSupported, wallet };
   }
@@ -235,11 +257,16 @@ export class WebAuthnPrfWallet {
       );
     }
     const credId = toBase64Url(new Uint8Array(assertion.rawId));
-    return WebAuthnPrfWallet.fromMasterSecret(
-      new Uint8Array(prfFirst),
-      options.accountIndex ?? 0,
-      credId
-    );
+    const prfBytes = new Uint8Array(prfFirst);
+    try {
+      return WebAuthnPrfWallet.fromMasterSecret(
+        prfBytes,
+        options.accountIndex ?? 0,
+        credId
+      );
+    } finally {
+      prfBytes.fill(0);
+    }
   }
 
   /** Throws if `zeroize()` has already been called on this wallet (`[LIB-M02]`). */

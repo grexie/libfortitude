@@ -10,6 +10,7 @@
  *   - Real PQ FRI ZK-STARK anonymous contract invocations (zero `fort1...` or ML-DSA-65 pubkey exposed!)
  */
 
+import { sha256 } from "@noble/hashes/sha2";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
 import {
   bytesToHex,
@@ -32,6 +33,13 @@ export const FIXED_NOTE_PLAINTEXT_LEN = 16 + 32 + 32 + 64; // 144 bytes
 export const SHIELDED_TREE_DEPTH = 20;
 export const SHIELDED_STARK_PROOF_VERSION = 3;
 export const KOALA_PRIME = 0x7f000001;
+/**
+ * Pinned SHA-256 hex digest of the canonical `wasm/fort_zk.wasm` artifact (`[LIB-01]`).
+ * `initFortZk()` computes SHA-256 over the fetched/loaded Wasm bytes and fails closed on mismatch
+ * before calling `WebAssembly.instantiate()`.
+ */
+export const FORT_ZK_WASM_SHA256 =
+  "d4c76ccfaa700fbbdead8b2833b8da8f470eb45b3f1d9e9696b7c15abf8e3ceb";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -138,28 +146,49 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return diff === 0;
 }
 
+export interface InitFortZkOptions {
+  /**
+   * Optional explicit 64-hex-char SHA-256 digest override for custom `fort_zk.wasm` builds.
+   * Defaults to the pinned `FORT_ZK_WASM_SHA256`.
+   */
+  expectedSha256?: string;
+}
+
 /**
- * Loads and instantiates `fort_zk.wasm` (Rust Plonky3 KoalaBear + Poseidon2 PQ FRI ZK-STARK prover).
+ * Loads, verifies SHA-256 integrity (`[LIB-01]`), and instantiates `fort_zk.wasm`
+ * (Rust Plonky3 KoalaBear + Poseidon2 PQ FRI ZK-STARK prover).
  * - In browsers: pass a URL (defaults to `"/fort_zk.wasm"`) or `ArrayBuffer`/`Uint8Array`.
  * - In Node.js: automatically loads the bundled `wasm/fort_zk.wasm` when omitted.
+ * - Fails closed before `WebAssembly.instantiate()` if the SHA-256 digest does not match
+ *   `options?.expectedSha256 ?? FORT_ZK_WASM_SHA256`.
  */
 export async function initFortZk(
-  wasmSource?: Uint8Array | ArrayBuffer | string | URL
+  wasmSource?: Uint8Array | ArrayBuffer | string | URL,
+  options?: InitFortZkOptions
 ): Promise<void> {
   if (zkExports) return;
   if (!zkInitPromise) {
     zkInitPromise = (async () => {
-      let bytes: BufferSource;
-      if (wasmSource instanceof Uint8Array || wasmSource instanceof ArrayBuffer) {
-        bytes = wasmSource as BufferSource;
+      const expectedHexRaw = options?.expectedSha256 ?? FORT_ZK_WASM_SHA256;
+      const expectedHex = expectedHexRaw.trim().replace(/^0x/i, "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(expectedHex)) {
+        throw new Error("initFortZk expectedSha256 must be a 64-character hex SHA-256 digest");
+      }
+      const expectedDigest = hexToBytes(expectedHex);
+
+      let rawBytes: Uint8Array;
+      if (wasmSource instanceof Uint8Array) {
+        rawBytes = wasmSource;
+      } else if (wasmSource instanceof ArrayBuffer) {
+        rawBytes = new Uint8Array(wasmSource);
       } else if (typeof wasmSource === "string" || wasmSource instanceof URL) {
         const res = await fetch(String(wasmSource));
         if (!res.ok) throw new Error(`Failed to fetch fort_zk.wasm (${res.status})`);
-        bytes = await res.arrayBuffer();
+        rawBytes = new Uint8Array(await res.arrayBuffer());
       } else if (typeof window !== "undefined") {
         const res = await fetch("/fort_zk.wasm");
         if (!res.ok) throw new Error(`Failed to fetch /fort_zk.wasm (${res.status})`);
-        bytes = await res.arrayBuffer();
+        rawBytes = new Uint8Array(await res.arrayBuffer());
       } else {
         // Node.js automatic resolution relative to package root (opaque specifiers keep browser esbuild pure)
         const dynImport = (m: string) => import(/* @vite-ignore */ m);
@@ -183,9 +212,17 @@ export async function initFortZk(
         if (!loaded) {
           throw new Error("Could not locate fort_zk.wasm; pass wasmSource explicitly to initFortZk()");
         }
-        bytes = loaded as BufferSource;
+        rawBytes = loaded instanceof Uint8Array ? loaded : new Uint8Array(loaded);
       }
-      const { instance } = await WebAssembly.instantiate(bytes, {});
+
+      const actualDigest = sha256(rawBytes);
+      if (!bytesEqual(actualDigest, expectedDigest)) {
+        throw new Error(
+          `fort_zk.wasm SHA-256 integrity mismatch: expected ${expectedHex}, got ${bytesToHex(actualDigest)}`
+        );
+      }
+
+      const { instance } = await WebAssembly.instantiate(rawBytes as BufferSource, {});
       zkExports = instance.exports as unknown as FortZkExports;
       return zkExports;
     })().catch((err) => {
@@ -205,14 +242,28 @@ function callZkJson(fnName: "fort_zk_hash_op" | "fort_zk_prove", payload: unknow
     throw new Error("fort-zk Wasm module not initialized; await initFortZk() first");
   }
   const reqBytes = te.encode(JSON.stringify(payload));
-  const inPtr = zkExports.fort_zk_alloc(reqBytes.length);
-  new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).set(reqBytes);
+  let inPtr = 0;
   let outPtr = 0;
   let outLen = 0;
+  let outBytes: Uint8Array | null = null;
   try {
+    if (reqBytes.length > 0) {
+      inPtr = zkExports.fort_zk_alloc(reqBytes.length);
+      if (inPtr <= 0) {
+        inPtr = 0;
+        throw new Error("fort-zk Wasm allocation failed (OOM)");
+      }
+      if (inPtr + reqBytes.length > zkExports.memory.buffer.byteLength) {
+        throw new Error("fort-zk Wasm allocation out of linear memory bounds");
+      }
+      new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).set(reqBytes);
+    }
     outLen = zkExports[fnName](inPtr, reqBytes.length);
     outPtr = zkExports.fort_zk_out_ptr();
-    const outBytes = new Uint8Array(zkExports.memory.buffer, outPtr, outLen).slice();
+    if (outPtr < 0 || outLen < 0 || outPtr + outLen > zkExports.memory.buffer.byteLength) {
+      throw new Error(`fort-zk ${fnName} returned invalid output buffer bounds`);
+    }
+    outBytes = new Uint8Array(zkExports.memory.buffer, outPtr, outLen).slice();
     const resp = JSON.parse(new TextDecoder().decode(outBytes));
     if (!resp.ok) {
       throw new Error(resp.error || `fort-zk ${fnName} failed`);
@@ -220,13 +271,26 @@ function callZkJson(fnName: "fort_zk_hash_op" | "fort_zk_prove", payload: unknow
     return resp;
   } finally {
     reqBytes.fill(0);
+    if (outBytes) outBytes.fill(0);
     if (inPtr !== 0 && reqBytes.length > 0) {
-      new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).fill(0);
-      zkExports.fort_zk_dealloc(inPtr, reqBytes.length);
+      try {
+        if (inPtr + reqBytes.length <= zkExports.memory.buffer.byteLength) {
+          new Uint8Array(zkExports.memory.buffer, inPtr, reqBytes.length).fill(0);
+        }
+        zkExports.fort_zk_dealloc(inPtr, reqBytes.length);
+      } catch {
+        // Post-trap Wasm memory or allocator may be unrecoverable; do not mask original error.
+      }
     }
     if (outPtr !== 0 && outLen > 0) {
-      new Uint8Array(zkExports.memory.buffer, outPtr, outLen).fill(0);
-      zkExports.fort_zk_dealloc(outPtr, outLen);
+      try {
+        if (outPtr + outLen <= zkExports.memory.buffer.byteLength) {
+          new Uint8Array(zkExports.memory.buffer, outPtr, outLen).fill(0);
+        }
+        zkExports.fort_zk_dealloc(outPtr, outLen);
+      } catch {
+        // Post-trap Wasm memory or allocator may be unrecoverable; do not mask original error.
+      }
     }
   }
 }
@@ -447,12 +511,22 @@ export function decodeShieldedAddress(
 // ================================================================================================
 
 function deriveEphemeralTag(sharedSecret: Uint8Array): [number, number, number, number] {
-  const h = sha3256(concatBytes(ETAG_DOMAIN, sharedSecret));
-  return [h[0], h[1], h[2], h[3]];
+  const input = concatBytes(ETAG_DOMAIN, sharedSecret);
+  try {
+    const h = sha3256(input);
+    return [h[0], h[1], h[2], h[3]];
+  } finally {
+    input.fill(0);
+  }
 }
 
 function deriveKeystream(sharedSecret: Uint8Array, len: number): Uint8Array {
-  return shake256Xof(concatBytes(ENC_KEY_DOMAIN, sharedSecret), len);
+  const input = concatBytes(ENC_KEY_DOMAIN, sharedSecret);
+  try {
+    return shake256Xof(input, len);
+  } finally {
+    input.fill(0);
+  }
 }
 
 function computeNoteMac(
@@ -460,7 +534,12 @@ function computeNoteMac(
   kemCt: Uint8Array,
   ciphertext: Uint8Array
 ): Uint8Array {
-  return sha3256(concatBytes(MAC_DOMAIN, sharedSecret, kemCt, ciphertext));
+  const input = concatBytes(MAC_DOMAIN, sharedSecret, kemCt, ciphertext);
+  try {
+    return sha3256(input);
+  } finally {
+    input.fill(0);
+  }
 }
 
 export function sealShieldedNote(
@@ -493,8 +572,13 @@ export function sealShieldedNote(
   const plaintext = concatBytes(u128le(value), assetId, blinding, paddedMemo);
   const keystream = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
   const ciphertext = new Uint8Array(FIXED_NOTE_PLAINTEXT_LEN);
-  for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) {
-    ciphertext[i] = plaintext[i] ^ keystream[i];
+  try {
+    for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) {
+      ciphertext[i] = plaintext[i] ^ keystream[i];
+    }
+  } finally {
+    plaintext.fill(0);
+    keystream.fill(0);
   }
   const ephemeralTag = deriveEphemeralTag(sharedSecret);
   const mac = computeNoteMac(sharedSecret, kemCt, ciphertext);
@@ -521,35 +605,55 @@ export function sealShieldedNote(
 
 export function sealDecoyNote(): { note: ShieldedNote; encrypted: EncryptedNote } {
   const throwaway = ml_kem768.keygen();
-  const dummySpk = zkDeriveSpendPk(randomBytes32());
-  return sealShieldedNote(
-    {
-      display_id: "fort1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqk3k93z",
-      spend_pk: Array.from(dummySpk),
-      viewing_ek: Array.from(throwaway.publicKey),
-    },
-    0n,
-    NATIVE_FORT_ASSET_ID,
-    new Uint8Array()
-  );
+  const dummySpendKey = randomBytes32();
+  try {
+    const dummySpk = zkDeriveSpendPk(dummySpendKey);
+    return sealShieldedNote(
+      {
+        display_id: "fort1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqk3k93z",
+        spend_pk: Array.from(dummySpk),
+        viewing_ek: Array.from(throwaway.publicKey),
+      },
+      0n,
+      NATIVE_FORT_ASSET_ID,
+      new Uint8Array()
+    );
+  } finally {
+    throwaway.secretKey.fill(0);
+    dummySpendKey.fill(0);
+  }
+}
+
+export interface TryOpenShieldedNoteOptions {
+  /**
+   * Allow opening non-native asset_id notes (default `false` so non-FORT asset spoofing
+   * is rejected on Protocol V8 native shielded note scanning — `[LIB-06]`).
+   */
+  allowNonNative?: boolean;
 }
 
 export function tryOpenShieldedNote(
   wallet: WebAuthnPrfWallet,
   expectedCommitment: Uint8Array,
-  encrypted: EncryptedNote
+  encrypted: EncryptedNote,
+  opts?: TryOpenShieldedNoteOptions
 ): ShieldedNote | null {
   wallet.assertNotZeroized();
   if (!isFortZkReady()) {
     throw new Error("fort-zk Wasm module not initialized; await initFortZk() first");
   }
+  let sharedSecret: Uint8Array | null = null;
+  let ks: Uint8Array | null = null;
+  let pt: Uint8Array | null = null;
+  let blinding: Uint8Array | null = null;
+  let returned = false;
   try {
     const kemCt = new Uint8Array(encrypted.kem_ciphertext);
     const ct = new Uint8Array(encrypted.ciphertext);
     const mac = new Uint8Array(encrypted.mac);
     if (ct.length !== FIXED_NOTE_PLAINTEXT_LEN) return null;
 
-    const sharedSecret = ml_kem768.decapsulate(kemCt, wallet.viewing.decapsulationKey);
+    sharedSecret = ml_kem768.decapsulate(kemCt, wallet.viewing.decapsulationKey);
     const etag = deriveEphemeralTag(sharedSecret);
     if (
       etag[0] !== encrypted.ephemeral_tag[0] ||
@@ -562,19 +666,23 @@ export function tryOpenShieldedNote(
     if (!bytesEqual(computeNoteMac(sharedSecret, kemCt, ct), mac)) {
       return null;
     }
-    const ks = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
-    const pt = new Uint8Array(FIXED_NOTE_PLAINTEXT_LEN);
+    ks = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
+    pt = new Uint8Array(FIXED_NOTE_PLAINTEXT_LEN);
     for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) pt[i] = ct[i] ^ ks[i];
 
     const value = decodeU128Le(pt.slice(0, 16));
     const assetId = pt.slice(16, 48);
-    const blinding = pt.slice(48, 80);
+    if (!opts?.allowNonNative && !bytesEqual(assetId, NATIVE_FORT_ASSET_ID)) {
+      return null;
+    }
+    blinding = pt.slice(48, 80);
     const memo = pt.slice(80, 144);
     const spendPk = zkDeriveSpendPk(wallet.spendKey);
     const stealthPkHash = zkDeriveStealthPkHash(spendPk, sharedSecret, blinding);
     const commitment = zkNoteCommitment(value, stealthPkHash, assetId, blinding);
     if (!bytesEqual(commitment, expectedCommitment)) return null;
 
+    returned = true;
     return {
       value,
       stealth_pk_hash: stealthPkHash,
@@ -586,6 +694,13 @@ export function tryOpenShieldedNote(
     };
   } catch {
     return null;
+  } finally {
+    if (ks) ks.fill(0);
+    if (pt) pt.fill(0);
+    if (!returned) {
+      if (sharedSecret) sharedSecret.fill(0);
+      if (blinding) blinding.fill(0);
+    }
   }
 }
 
@@ -722,26 +837,31 @@ function makeDummyInput(wallet: WebAuthnPrfWallet): {
 } {
   const ss = randomBytes32();
   const blind = randomBytes32();
-  const spk = zkDeriveSpendPk(wallet.spendKey);
-  const stealth = zkDeriveStealthPkHash(spk, ss, blind);
-  const cm = zkNoteCommitment(0n, stealth, NATIVE_FORT_ASSET_ID, blind);
-  const nf = zkNullifier(wallet.spendKey, cm);
-  const zeroHex = "00".repeat(32);
-  const siblings: Array<[boolean, string]> = Array.from({ length: SHIELDED_TREE_DEPTH }, () => [
-    true,
-    zeroHex,
-  ]);
-  return {
-    wasmInput: {
-      active: false,
-      spend_key_hex: bytesToHex(wallet.spendKey),
-      shared_secret_hex: bytesToHex(ss),
-      value: "0",
-      blinding_hex: bytesToHex(blind),
-      siblings,
-    },
-    nullifier: nf,
-  };
+  try {
+    const spk = zkDeriveSpendPk(wallet.spendKey);
+    const stealth = zkDeriveStealthPkHash(spk, ss, blind);
+    const cm = zkNoteCommitment(0n, stealth, NATIVE_FORT_ASSET_ID, blind);
+    const nf = zkNullifier(wallet.spendKey, cm);
+    const zeroHex = "00".repeat(32);
+    const siblings: Array<[boolean, string]> = Array.from({ length: SHIELDED_TREE_DEPTH }, () => [
+      true,
+      zeroHex,
+    ]);
+    return {
+      wasmInput: {
+        active: false,
+        spend_key_hex: bytesToHex(wallet.spendKey),
+        shared_secret_hex: bytesToHex(ss),
+        value: "0",
+        blinding_hex: bytesToHex(blind),
+        siblings,
+      },
+      nullifier: nf,
+    };
+  } finally {
+    ss.fill(0);
+    blind.fill(0);
+  }
 }
 
 function toWasmRealInput(wallet: WebAuthnPrfWallet, sp: ShieldedSpendArg): any {
@@ -826,113 +946,126 @@ export function buildShieldedTransferTx(params: {
   }
   const change = totalIn - amount - fee;
 
-  const selfPayAddr = getWalletShieldedAddress(wallet);
-  const out0 = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array());
-  const out1 =
-    change > 0n
-      ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("change"))
-      : sealDecoyNote();
-
-  const in0Wasm = toWasmRealInput(wallet, spends[0]);
-  const nf0 = spends[0].note.nullifier;
-  let in1Wasm: any;
-  let nf1: Uint8Array;
-  if (spends.length === 2) {
-    in1Wasm = toWasmRealInput(wallet, spends[1]);
-    nf1 = spends[1].note.nullifier;
-  } else {
-    const dummy = makeDummyInput(wallet);
-    in1Wasm = dummy.wasmInput;
-    nf1 = dummy.nullifier;
-  }
-
+  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const valBlind = randomBytes32();
-  const valCm = zkValueCommitment(0n, valBlind);
   const tagSalt = randomBytes32();
-  const zeroContract = new Uint8Array(32);
-  const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
-  const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+  const zkBlindingSeed = randomBytes32();
+  try {
+    const selfPayAddr = getWalletShieldedAddress(wallet);
+    out0 = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array());
+    out1 =
+      change > 0n
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("change"))
+        : sealDecoyNote();
 
-  const pubDigest = computeShieldedPubInputsDigest({
-    chainId,
-    genesisHash,
-    anchorRoot,
-    nullifiers: [nf0, nf1],
-    outputCommitments: [out0.note.commitment, out1.note.commitment],
-    encryptedNotes: [out0.encrypted, out1.encrypted],
-    attachedValueCommitment: valCm,
-    disclosedValue: null,
-    fee,
-    gasLimit,
-    gasPrice,
-    readSet,
-    writeSet,
-    callerTag,
-    targetContractBytes: zeroContract,
-    deploySalt: null,
-    payload: new Uint8Array(),
-  });
+    const in0Wasm = toWasmRealInput(wallet, spends[0]);
+    const nf0 = spends[0].note.nullifier;
+    let in1Wasm: any;
+    let nf1: Uint8Array;
+    if (spends.length === 2) {
+      in1Wasm = toWasmRealInput(wallet, spends[1]);
+      nf1 = spends[1].note.nullifier;
+    } else {
+      const dummy = makeDummyInput(wallet);
+      in1Wasm = dummy.wasmInput;
+      nf1 = dummy.nullifier;
+    }
 
-  const proveResp = callZkJson("fort_zk_prove", {
-    inputs: [in0Wasm, in1Wasm],
-    outputs: [
-      {
-        value: out0.note.value.toString(),
-        stealth_pk_hash_hex: bytesToHex(out0.note.stealth_pk_hash),
-        blinding_hex: bytesToHex(out0.note.blinding),
-      },
-      {
-        value: out1.note.value.toString(),
-        stealth_pk_hash_hex: bytesToHex(out1.note.stealth_pk_hash),
-        blinding_hex: bytesToHex(out1.note.blinding),
-      },
-    ],
-    anchor_root_hex: bytesToHex(anchorRoot),
-    nullifiers_hex: [bytesToHex(nf0), bytesToHex(nf1)],
-    output_commitments_hex: [bytesToHex(out0.note.commitment), bytesToHex(out1.note.commitment)],
-    attached_value: "0",
-    attached_value_blinding_hex: bytesToHex(valBlind),
-    attached_value_commitment_hex: bytesToHex(valCm),
-    fee: fee.toString(),
-    asset_id_hex: bytesToHex(NATIVE_FORT_ASSET_ID),
-    target_contract_hex: bytesToHex(zeroContract),
-    tag_salt_hex: bytesToHex(tagSalt),
-    caller_tag_hex: bytesToHex(callerTag),
-    disclosed_value: null,
-    pub_inputs_digest_hex: bytesToHex(pubDigest),
-    zk_blinding_seed_hex: bytesToHex(randomBytes32()),
-  });
+    const valCm = zkValueCommitment(0n, valBlind);
+    const zeroContract = new Uint8Array(32);
+    const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
+    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
 
-  return {
-    body: {
-      chain_id: chainId,
-      gas_limit: gasLimit,
-      gas_price: gasPrice,
-      read_set: readSet,
-      write_set: writeSet,
-      kind: {
-        Shielded: {
-          anchor_root: Array.from(anchorRoot),
-          nullifiers: [Array.from(nf0), Array.from(nf1)],
-          output_commitments: [Array.from(out0.note.commitment), Array.from(out1.note.commitment)],
-          encrypted_notes: [out0.encrypted, out1.encrypted],
-          attached_value_commitment: Array.from(valCm),
-          disclosed_value: null,
-          fee,
-          caller_tag: Array.from(callerTag),
-          target_contract: null,
-          deploy_salt: null,
-          payload: [],
+    const pubDigest = computeShieldedPubInputsDigest({
+      chainId,
+      genesisHash,
+      anchorRoot,
+      nullifiers: [nf0, nf1],
+      outputCommitments: [out0.note.commitment, out1.note.commitment],
+      encryptedNotes: [out0.encrypted, out1.encrypted],
+      attachedValueCommitment: valCm,
+      disclosedValue: null,
+      fee,
+      gasLimit,
+      gasPrice,
+      readSet,
+      writeSet,
+      callerTag,
+      targetContractBytes: zeroContract,
+      deploySalt: null,
+      payload: new Uint8Array(),
+    });
+
+    const proveResp = callZkJson("fort_zk_prove", {
+      inputs: [in0Wasm, in1Wasm],
+      outputs: [
+        {
+          value: out0.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out0.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out0.note.blinding),
+        },
+        {
+          value: out1.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out1.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out1.note.blinding),
+        },
+      ],
+      anchor_root_hex: bytesToHex(anchorRoot),
+      nullifiers_hex: [bytesToHex(nf0), bytesToHex(nf1)],
+      output_commitments_hex: [bytesToHex(out0.note.commitment), bytesToHex(out1.note.commitment)],
+      attached_value: "0",
+      attached_value_blinding_hex: bytesToHex(valBlind),
+      attached_value_commitment_hex: bytesToHex(valCm),
+      fee: fee.toString(),
+      asset_id_hex: bytesToHex(NATIVE_FORT_ASSET_ID),
+      target_contract_hex: bytesToHex(zeroContract),
+      tag_salt_hex: bytesToHex(tagSalt),
+      caller_tag_hex: bytesToHex(callerTag),
+      disclosed_value: null,
+      pub_inputs_digest_hex: bytesToHex(pubDigest),
+      zk_blinding_seed_hex: bytesToHex(zkBlindingSeed),
+    });
+
+    return {
+      body: {
+        chain_id: chainId,
+        gas_limit: gasLimit,
+        gas_price: gasPrice,
+        read_set: readSet,
+        write_set: writeSet,
+        kind: {
+          Shielded: {
+            anchor_root: Array.from(anchorRoot),
+            nullifiers: [Array.from(nf0), Array.from(nf1)],
+            output_commitments: [Array.from(out0.note.commitment), Array.from(out1.note.commitment)],
+            encrypted_notes: [out0.encrypted, out1.encrypted],
+            attached_value_commitment: Array.from(valCm),
+            disclosed_value: null,
+            fee,
+            caller_tag: Array.from(callerTag),
+            target_contract: null,
+            deploy_salt: null,
+            payload: [],
+          },
         },
       },
-    },
-    witness: {
-      Shielded: {
-        version: SHIELDED_STARK_PROOF_VERSION,
-        stark_proof: Array.from(hexToBytes(proveResp.proof_hex)),
+      witness: {
+        Shielded: {
+          version: SHIELDED_STARK_PROOF_VERSION,
+          stark_proof: Array.from(hexToBytes(proveResp.proof_hex)),
+        },
       },
-    },
-  };
+    };
+  } finally {
+    valBlind.fill(0);
+    tagSalt.fill(0);
+    zkBlindingSeed.fill(0);
+    out0?.note.blinding.fill(0);
+    out0?.note.shared_secret.fill(0);
+    out1?.note.blinding.fill(0);
+    out1?.note.shared_secret.fill(0);
+  }
 }
 
 /**
@@ -989,113 +1122,126 @@ export function buildShieldedContractCallTx(params: {
   }
   const change = totalIn - fee - attachedValue;
 
-  const selfPayAddr = getWalletShieldedAddress(wallet);
-  const out0 =
-    change > 0n
-      ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("call-chg"))
-      : sealDecoyNote();
-  const out1 = sealDecoyNote();
-
-  const in0Wasm = toWasmRealInput(wallet, spends[0]);
-  const nf0 = spends[0].note.nullifier;
-  let in1Wasm: any;
-  let nf1: Uint8Array;
-  if (spends.length === 2) {
-    in1Wasm = toWasmRealInput(wallet, spends[1]);
-    nf1 = spends[1].note.nullifier;
-  } else {
-    const dummy = makeDummyInput(wallet);
-    in1Wasm = dummy.wasmInput;
-    nf1 = dummy.nullifier;
-  }
-
-  const contractBytes = decodeFortAddress(contractAddress);
+  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const tagSalt = params.scoped === false ? randomBytes32() : null;
-  const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
   const valBlind = randomBytes32();
-  const valCm = zkValueCommitment(attachedValue, valBlind);
-  const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+  const zkBlindingSeed = randomBytes32();
+  try {
+    const contractBytes = decodeFortAddress(contractAddress);
+    const selfPayAddr = getWalletShieldedAddress(wallet);
+    out0 =
+      change > 0n
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("call-chg"))
+        : sealDecoyNote();
+    out1 = sealDecoyNote();
 
-  const pubDigest = computeShieldedPubInputsDigest({
-    chainId,
-    genesisHash,
-    anchorRoot,
-    nullifiers: [nf0, nf1],
-    outputCommitments: [out0.note.commitment, out1.note.commitment],
-    encryptedNotes: [out0.encrypted, out1.encrypted],
-    attachedValueCommitment: valCm,
-    disclosedValue,
-    fee,
-    gasLimit,
-    gasPrice,
-    readSet,
-    writeSet,
-    callerTag,
-    targetContractBytes: contractBytes,
-    deploySalt: null,
-    payload,
-  });
+    const in0Wasm = toWasmRealInput(wallet, spends[0]);
+    const nf0 = spends[0].note.nullifier;
+    let in1Wasm: any;
+    let nf1: Uint8Array;
+    if (spends.length === 2) {
+      in1Wasm = toWasmRealInput(wallet, spends[1]);
+      nf1 = spends[1].note.nullifier;
+    } else {
+      const dummy = makeDummyInput(wallet);
+      in1Wasm = dummy.wasmInput;
+      nf1 = dummy.nullifier;
+    }
 
-  const proveResp = callZkJson("fort_zk_prove", {
-    inputs: [in0Wasm, in1Wasm],
-    outputs: [
-      {
-        value: out0.note.value.toString(),
-        stealth_pk_hash_hex: bytesToHex(out0.note.stealth_pk_hash),
-        blinding_hex: bytesToHex(out0.note.blinding),
-      },
-      {
-        value: out1.note.value.toString(),
-        stealth_pk_hash_hex: bytesToHex(out1.note.stealth_pk_hash),
-        blinding_hex: bytesToHex(out1.note.blinding),
-      },
-    ],
-    anchor_root_hex: bytesToHex(anchorRoot),
-    nullifiers_hex: [bytesToHex(nf0), bytesToHex(nf1)],
-    output_commitments_hex: [bytesToHex(out0.note.commitment), bytesToHex(out1.note.commitment)],
-    attached_value: attachedValue.toString(),
-    attached_value_blinding_hex: bytesToHex(valBlind),
-    attached_value_commitment_hex: bytesToHex(valCm),
-    fee: fee.toString(),
-    asset_id_hex: bytesToHex(NATIVE_FORT_ASSET_ID),
-    target_contract_hex: bytesToHex(contractBytes),
-    tag_salt_hex: tagSalt ? bytesToHex(tagSalt) : null,
-    caller_tag_hex: bytesToHex(callerTag),
-    disclosed_value: disclosedValue !== null ? disclosedValue.toString() : null,
-    pub_inputs_digest_hex: bytesToHex(pubDigest),
-    zk_blinding_seed_hex: bytesToHex(randomBytes32()),
-  });
+    const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
+    const valCm = zkValueCommitment(attachedValue, valBlind);
+    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
 
-  return {
-    body: {
-      chain_id: chainId,
-      gas_limit: gasLimit,
-      gas_price: gasPrice,
-      read_set: readSet,
-      write_set: writeSet,
-      kind: {
-        Shielded: {
-          anchor_root: Array.from(anchorRoot),
-          nullifiers: [Array.from(nf0), Array.from(nf1)],
-          output_commitments: [Array.from(out0.note.commitment), Array.from(out1.note.commitment)],
-          encrypted_notes: [out0.encrypted, out1.encrypted],
-          attached_value_commitment: Array.from(valCm),
-          disclosed_value: disclosedValue,
-          fee,
-          caller_tag: Array.from(callerTag),
-          target_contract: contractAddress,
-          deploy_salt: null,
-          payload: Array.from(payload),
+    const pubDigest = computeShieldedPubInputsDigest({
+      chainId,
+      genesisHash,
+      anchorRoot,
+      nullifiers: [nf0, nf1],
+      outputCommitments: [out0.note.commitment, out1.note.commitment],
+      encryptedNotes: [out0.encrypted, out1.encrypted],
+      attachedValueCommitment: valCm,
+      disclosedValue,
+      fee,
+      gasLimit,
+      gasPrice,
+      readSet,
+      writeSet,
+      callerTag,
+      targetContractBytes: contractBytes,
+      deploySalt: null,
+      payload,
+    });
+
+    const proveResp = callZkJson("fort_zk_prove", {
+      inputs: [in0Wasm, in1Wasm],
+      outputs: [
+        {
+          value: out0.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out0.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out0.note.blinding),
+        },
+        {
+          value: out1.note.value.toString(),
+          stealth_pk_hash_hex: bytesToHex(out1.note.stealth_pk_hash),
+          blinding_hex: bytesToHex(out1.note.blinding),
+        },
+      ],
+      anchor_root_hex: bytesToHex(anchorRoot),
+      nullifiers_hex: [bytesToHex(nf0), bytesToHex(nf1)],
+      output_commitments_hex: [bytesToHex(out0.note.commitment), bytesToHex(out1.note.commitment)],
+      attached_value: attachedValue.toString(),
+      attached_value_blinding_hex: bytesToHex(valBlind),
+      attached_value_commitment_hex: bytesToHex(valCm),
+      fee: fee.toString(),
+      asset_id_hex: bytesToHex(NATIVE_FORT_ASSET_ID),
+      target_contract_hex: bytesToHex(contractBytes),
+      tag_salt_hex: tagSalt ? bytesToHex(tagSalt) : null,
+      caller_tag_hex: bytesToHex(callerTag),
+      disclosed_value: disclosedValue !== null ? disclosedValue.toString() : null,
+      pub_inputs_digest_hex: bytesToHex(pubDigest),
+      zk_blinding_seed_hex: bytesToHex(zkBlindingSeed),
+    });
+
+    return {
+      body: {
+        chain_id: chainId,
+        gas_limit: gasLimit,
+        gas_price: gasPrice,
+        read_set: readSet,
+        write_set: writeSet,
+        kind: {
+          Shielded: {
+            anchor_root: Array.from(anchorRoot),
+            nullifiers: [Array.from(nf0), Array.from(nf1)],
+            output_commitments: [Array.from(out0.note.commitment), Array.from(out1.note.commitment)],
+            encrypted_notes: [out0.encrypted, out1.encrypted],
+            attached_value_commitment: Array.from(valCm),
+            disclosed_value: disclosedValue,
+            fee,
+            caller_tag: Array.from(callerTag),
+            target_contract: contractAddress,
+            deploy_salt: null,
+            payload: Array.from(payload),
+          },
         },
       },
-    },
-    witness: {
-      Shielded: {
-        version: SHIELDED_STARK_PROOF_VERSION,
-        stark_proof: Array.from(hexToBytes(proveResp.proof_hex)),
+      witness: {
+        Shielded: {
+          version: SHIELDED_STARK_PROOF_VERSION,
+          stark_proof: Array.from(hexToBytes(proveResp.proof_hex)),
+        },
       },
-    },
-  };
+    };
+  } finally {
+    valBlind.fill(0);
+    if (tagSalt) tagSalt.fill(0);
+    zkBlindingSeed.fill(0);
+    out0?.note.blinding.fill(0);
+    out0?.note.shared_secret.fill(0);
+    out1?.note.blinding.fill(0);
+    out1?.note.shared_secret.fill(0);
+  }
 }
 
 /** Returns the wallet's canonical v0.5.1 KoalaBear + Poseidon2 `ShieldedPaymentAddress` (requires `initFortZk()`). */

@@ -199,7 +199,7 @@ export function parseJsonSafeBigInt<T = any>(text: string): T {
       pendingKey = null;
       if (
         !isFloat &&
-        /^-?\d+$/.test(numToken) &&
+        /^-?(?:0|[1-9]\d*)$/.test(numToken) &&
         ((key !== null && ALWAYS_QUOTE_INT_KEYS.has(key)) || !isSafeJsonInteger(numToken))
       ) {
         out.push(`"${numToken}"`);
@@ -250,38 +250,95 @@ function sigAlgTag(alg: string): number {
   throw new Error(`unknown sig_alg: ${alg}`);
 }
 
+function toCheckedBytes(input: unknown, expectedLen?: number, label = "bytes"): Uint8Array {
+  if (input instanceof Uint8Array) {
+    if (expectedLen !== undefined && input.length !== expectedLen) {
+      throw new Error(`${label} must be ${expectedLen} bytes, got ${input.length}`);
+    }
+    return input;
+  }
+  if (!Array.isArray(input)) {
+    throw new Error(`${label} must be a byte array`);
+  }
+  if (expectedLen !== undefined && input.length !== expectedLen) {
+    throw new Error(`${label} must be ${expectedLen} bytes, got ${input.length}`);
+  }
+  const out = new Uint8Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const b = input[i];
+    if (!Number.isInteger(b) || b < 0 || b > 255) {
+      throw new Error(`${label}[${i}] is not a valid byte (0..255)`);
+    }
+    out[i] = b;
+  }
+  return out;
+}
+
+function toSafeUint128(v: unknown, label: string): bigint {
+  if (typeof v === "bigint") {
+    if (v < 0n || v >= 1n << 128n) throw new RangeError(`${label} u128 out of range`);
+    return v;
+  }
+  if (typeof v === "number") {
+    if (!Number.isSafeInteger(v) || v < 0) {
+      throw new RangeError(`${label} must be a non-negative safe integer`);
+    }
+    return BigInt(v);
+  }
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (!/^(?:0|[1-9]\d*)$/.test(trimmed)) {
+      throw new RangeError(`${label} must be a canonical non-negative decimal integer string`);
+    }
+    const parsed = BigInt(trimmed);
+    if (parsed < 0n || parsed >= 1n << 128n) throw new RangeError(`${label} u128 out of range`);
+    return parsed;
+  }
+  throw new TypeError(`${label} must be a bigint, safe integer, or decimal string`);
+}
+
 /**
- * Computes canonical SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()` (`[LIB-C04]`):
+ * Computes canonical SHA3-256 receipt digest matching `fort-node::TxReceipt::digest()` (`[LIB-C04]`, `[LIB-07]`):
  * uses `fort:rcpt:v2:` when `events` is empty/absent, and `fort:rcpt:v3:` with appended
  * `u32le(events.length) || (u32le(ev.length) || ev)*` when `events.length > 0`.
  */
 export function computeReceiptDigest(r: TxReceipt): Uint8Array {
+  if (!r || typeof r !== "object") {
+    throw new TypeError("receipt must be an object");
+  }
+  if (typeof r.status !== "string") {
+    throw new TypeError("receipt.status must be a string");
+  }
+  if (typeof r.success !== "boolean") {
+    throw new TypeError("receipt.success must be a boolean");
+  }
+  const txHashBytes = toCheckedBytes(r.tx_hash, 32, "receipt.tx_hash");
   const statusBytes = teRpc.encode(r.status);
-  const outBytes = new Uint8Array(r.output);
+  const outBytes = toCheckedBytes(r.output, undefined, "receipt.output");
   const dep = r.deployed_contract
     ? concatBytes(new Uint8Array([1]), decodeFortAddress(r.deployed_contract))
     : new Uint8Array([0]);
   const hasEvents = Array.isArray(r.events) && r.events.length > 0;
   const parts: Uint8Array[] = [
     hasEvents ? RCPT_V3_DOMAIN : RCPT_DOMAIN,
-    new Uint8Array(r.tx_hash),
+    txHashBytes,
     u64le(r.block_height),
     u32le(r.tx_index),
     new Uint8Array([r.success ? 1 : 0]),
     u32le(statusBytes.length),
     statusBytes,
     u64le(r.fuel_consumed),
-    u128le(BigInt(r.gas_paid)),
-    u128le(BigInt(r.base_fee_burned)),
-    u128le(BigInt(r.priority_tip)),
+    u128le(toSafeUint128(r.gas_paid, "receipt.gas_paid")),
+    u128le(toSafeUint128(r.base_fee_burned, "receipt.base_fee_burned")),
+    u128le(toSafeUint128(r.priority_tip, "receipt.priority_tip")),
     dep,
     u32le(outBytes.length),
     outBytes,
   ];
   if (hasEvents) {
     parts.push(u32le(r.events!.length));
-    for (const ev of r.events!) {
-      const evBytes = new Uint8Array(ev);
+    for (let i = 0; i < r.events!.length; i++) {
+      const evBytes = toCheckedBytes(r.events![i], undefined, `receipt.events[${i}]`);
       parts.push(u32le(evBytes.length), evBytes);
     }
   }
@@ -300,7 +357,7 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
     h.upgrade_signal !== null && h.upgrade_signal !== undefined
       ? concatBytes(new Uint8Array([1]), u32le(h.upgrade_signal))
       : new Uint8Array([0]);
-  const pk = new Uint8Array(h.proposer_pubkey);
+  const pk = toCheckedBytes(h.proposer_pubkey, undefined, "header.proposer_pubkey");
   return sha3256(
     concatBytes(
       HDR_DOMAIN,
@@ -309,16 +366,16 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
       upg,
       u64le(h.height),
       u64le(h.timestamp_ms),
-      new Uint8Array(h.parent_hash),
-      new Uint8Array(h.state_root),
-      new Uint8Array(h.accounts_root),
-      new Uint8Array(h.note_root),
-      new Uint8Array(h.nullifier_root),
-      new Uint8Array(h.txs_root),
-      new Uint8Array(h.witness_root),
-      new Uint8Array(h.receipts_root),
-      u128le(BigInt(h.base_fee_burned)),
-      u128le(BigInt(h.priority_tips)),
+      toCheckedBytes(h.parent_hash, 32, "header.parent_hash"),
+      toCheckedBytes(h.state_root, 32, "header.state_root"),
+      toCheckedBytes(h.accounts_root, 32, "header.accounts_root"),
+      toCheckedBytes(h.note_root, 32, "header.note_root"),
+      toCheckedBytes(h.nullifier_root, 32, "header.nullifier_root"),
+      toCheckedBytes(h.txs_root, 32, "header.txs_root"),
+      toCheckedBytes(h.witness_root, 32, "header.witness_root"),
+      toCheckedBytes(h.receipts_root, 32, "header.receipts_root"),
+      u128le(toSafeUint128(h.base_fee_burned, "header.base_fee_burned")),
+      u128le(toSafeUint128(h.priority_tips, "header.priority_tips")),
       decodeFortAddress(h.proposer),
       new Uint8Array([sigAlgTag(h.proposer_sig_alg)]),
       u32le(pk.length),
@@ -335,6 +392,7 @@ export interface ReceiptVerificationResult {
 
 export interface VerifyReceiptOptions {
   expectedChainId?: number;
+  expectedGenesisHash?: Uint8Array;
   expectedTxHashHex?: string;
   pinnedRoster?: readonly string[];
   minQuorum?: number;
@@ -361,9 +419,20 @@ export async function verifyReceiptDetailed(
   const minQuorum = opts.minQuorum ?? 2;
   const maxHops = opts.maxHops ?? 64;
 
+  if (!receipt || !Number.isSafeInteger(receipt.block_height) || receipt.block_height < 0) {
+    return { status: "invalid", reason: "receipt block_height must be a non-negative safe integer" };
+  }
+
+  let receiptTxHash: Uint8Array;
+  try {
+    receiptTxHash = toCheckedBytes(receipt.tx_hash, 32, "receipt.tx_hash");
+  } catch (e) {
+    return { status: "invalid", reason: (e as Error).message };
+  }
+
   if (opts.expectedTxHashHex) {
     const expectedClean = opts.expectedTxHashHex.replace(/^0x/i, "").toLowerCase();
-    const actualClean = bytesToHex(new Uint8Array(receipt.tx_hash)).toLowerCase();
+    const actualClean = bytesToHex(receiptTxHash).toLowerCase();
     if (actualClean !== expectedClean) {
       return {
         status: "tx_hash_mismatch",
@@ -379,6 +448,9 @@ export async function verifyReceiptDetailed(
       reason: `certificate chain_id ${activeCert?.chain_id} != expected ${expectedChainId}`,
     };
   }
+  if (!Number.isSafeInteger(activeCert.height) || activeCert.height < 0) {
+    return { status: "invalid", reason: "certificate height must be a non-negative safe integer" };
+  }
   if (receipt.block_height > activeCert.height) {
     return { status: "invalid", reason: "receipt height exceeds certificate height" };
   }
@@ -387,7 +459,12 @@ export async function verifyReceiptDetailed(
   if (activeCert.height - receipt.block_height > maxHops) {
     try {
       const nearer = await rpc.getNearestFinalityCertificate(receipt.block_height);
-      if (nearer && nearer.chain_id === expectedChainId && nearer.height >= receipt.block_height) {
+      if (
+        nearer &&
+        nearer.chain_id === expectedChainId &&
+        Number.isSafeInteger(nearer.height) &&
+        nearer.height >= receipt.block_height
+      ) {
         activeCert = nearer;
       }
     } catch {
@@ -395,7 +472,15 @@ export async function verifyReceiptDetailed(
     }
   }
 
-  if (!verifyFinalityCertificate(activeCert, expectedChainId, Array.from(pinnedRoster), minQuorum)) {
+  if (
+    !verifyFinalityCertificate(
+      activeCert,
+      expectedChainId,
+      Array.from(pinnedRoster),
+      minQuorum,
+      opts.expectedGenesisHash
+    )
+  ) {
     return { status: "invalid", reason: "quorum FinalityCertificate failed ML-DSA-65 verification" };
   }
   if (activeCert.height - receipt.block_height > maxHops) {
@@ -467,7 +552,8 @@ export function verifyFinalityCertificate(
   cert: FinalityCertificateJson,
   expectedChainId: number,
   trustedValidators: string[],
-  minQuorum = 2
+  minQuorum = 2,
+  expectedGenesisHash?: Uint8Array
 ): boolean {
   if (
     !cert ||
@@ -477,32 +563,47 @@ export function verifyFinalityCertificate(
   ) {
     return false;
   }
-  const trustedSet = new Set(trustedValidators);
-  if (trustedSet.size < minQuorum) return false;
   if (
-    !cert.roots ||
-    cert.genesis_hash?.length !== 32 ||
-    cert.block_hash?.length !== 32 ||
-    cert.manifest_hash?.length !== 32 ||
-    cert.roots.state_root?.length !== 32 ||
-    cert.roots.accounts_root?.length !== 32 ||
-    cert.roots.note_root?.length !== 32 ||
-    cert.roots.nullifier_root?.length !== 32
+    expectedGenesisHash !== undefined &&
+    (!(expectedGenesisHash instanceof Uint8Array) || expectedGenesisHash.length !== 32)
   ) {
     return false;
   }
-  const expectedGenesis = defaultGenesisHash(expectedChainId);
-  if (!eqBytes(cert.genesis_hash, expectedGenesis)) return false;
+  const trustedSet = new Set(trustedValidators);
+  if (trustedSet.size < minQuorum) return false;
+  if (!cert.roots) return false;
+
+  let certGenesisHash: Uint8Array;
+  let certBlockHash: Uint8Array;
+  let certManifestHash: Uint8Array;
+  let certStateRoot: Uint8Array;
+  let certAccountsRoot: Uint8Array;
+  let certNoteRoot: Uint8Array;
+  let certNullifierRoot: Uint8Array;
+  try {
+    certGenesisHash = toCheckedBytes(cert.genesis_hash, 32, "cert.genesis_hash");
+    certBlockHash = toCheckedBytes(cert.block_hash, 32, "cert.block_hash");
+    certManifestHash = toCheckedBytes(cert.manifest_hash, 32, "cert.manifest_hash");
+    certStateRoot = toCheckedBytes(cert.roots.state_root, 32, "cert.roots.state_root");
+    certAccountsRoot = toCheckedBytes(cert.roots.accounts_root, 32, "cert.roots.accounts_root");
+    certNoteRoot = toCheckedBytes(cert.roots.note_root, 32, "cert.roots.note_root");
+    certNullifierRoot = toCheckedBytes(cert.roots.nullifier_root, 32, "cert.roots.nullifier_root");
+  } catch {
+    return false;
+  }
+
+  const expectedGenesis = expectedGenesisHash ?? defaultGenesisHash(expectedChainId);
+  if (!eqBytes(certGenesisHash, expectedGenesis)) return false;
 
   const expectedStateRoot = sha3256(
     concatBytes(
       STATE_ROOT_DOMAIN,
-      new Uint8Array(cert.roots.accounts_root),
-      new Uint8Array(cert.roots.note_root),
-      new Uint8Array(cert.roots.nullifier_root)
+      certAccountsRoot,
+      certNoteRoot,
+      certNullifierRoot
     )
   );
-  if (!eqBytes(cert.roots.state_root, expectedStateRoot)) return false;
+  if (!eqBytes(certStateRoot, expectedStateRoot)) return false;
 
   const distinct = new Set<string>();
   let expectedProtocolVersion: number | null = null;
@@ -514,14 +615,25 @@ export function verifyFinalityCertificate(
         att.chain_id !== expectedChainId ||
         att.height !== cert.height ||
         !Number.isInteger(att.protocol_version) ||
-        att.protocol_version <= 0 ||
-        !eqBytes(att.genesis_hash, expectedGenesis) ||
-        !eqBytes(att.block_hash, cert.block_hash) ||
-        !eqBytes(att.manifest_hash, cert.manifest_hash) ||
-        !eqBytes(att.roots.state_root, cert.roots.state_root) ||
-        !eqBytes(att.roots.accounts_root, cert.roots.accounts_root) ||
-        !eqBytes(att.roots.note_root, cert.roots.note_root) ||
-        !eqBytes(att.roots.nullifier_root, cert.roots.nullifier_root)
+        att.protocol_version <= 0
+      ) {
+        return false;
+      }
+      const attGenesis = toCheckedBytes(att.genesis_hash, 32, "att.genesis_hash");
+      const attBlock = toCheckedBytes(att.block_hash, 32, "att.block_hash");
+      const attManifest = toCheckedBytes(att.manifest_hash, 32, "att.manifest_hash");
+      const attState = toCheckedBytes(att.roots.state_root, 32, "att.roots.state_root");
+      const attAccounts = toCheckedBytes(att.roots.accounts_root, 32, "att.roots.accounts_root");
+      const attNote = toCheckedBytes(att.roots.note_root, 32, "att.roots.note_root");
+      const attNullifier = toCheckedBytes(att.roots.nullifier_root, 32, "att.roots.nullifier_root");
+      if (
+        !eqBytes(attGenesis, expectedGenesis) ||
+        !eqBytes(attBlock, certBlockHash) ||
+        !eqBytes(attManifest, certManifestHash) ||
+        !eqBytes(attState, certStateRoot) ||
+        !eqBytes(attAccounts, certAccountsRoot) ||
+        !eqBytes(attNote, certNoteRoot) ||
+        !eqBytes(attNullifier, certNullifierRoot)
       ) {
         return false;
       }
@@ -532,23 +644,23 @@ export function verifyFinalityCertificate(
       }
       if (att.sig_alg !== "MlDsa65") return false;
       if (!trustedSet.has(att.validator)) return false;
-      const pk = new Uint8Array(att.pubkey);
-      const sig = new Uint8Array(att.signature);
+      const pk = toCheckedBytes(att.pubkey, undefined, "att.pubkey");
+      const sig = toCheckedBytes(att.signature, undefined, "att.signature");
       if (deriveFortAddress(pk) !== att.validator) return false;
       const digest = sha3256(
         concatBytes(
           CKPT_DOMAIN,
           u64le(att.chain_id),
-          new Uint8Array(att.genesis_hash),
+          attGenesis,
           u32le(att.protocol_version),
           u64le(att.height),
           u64le(att.timestamp_ms),
-          new Uint8Array(att.block_hash),
-          new Uint8Array(att.roots.state_root),
-          new Uint8Array(att.roots.accounts_root),
-          new Uint8Array(att.roots.note_root),
-          new Uint8Array(att.roots.nullifier_root),
-          new Uint8Array(att.manifest_hash),
+          attBlock,
+          attState,
+          attAccounts,
+          attNote,
+          attNullifier,
+          attManifest,
           decodeFortAddress(att.validator)
         )
       );

@@ -74,6 +74,9 @@ export function selectCappedCommittee(
   candidates: CommitteeSeat[],
   maxSeats = 100
 ): CommitteeSnapshot {
+  if (!Number.isInteger(maxSeats) || maxSeats < 10) {
+    throw new Error("FIP-109 committee maxSeats must be an integer >= 10");
+  }
   let seats = candidates
     .filter((c) => c.weight > 0n)
     .map((c) => ({ provider: c.provider, pubkey: c.pubkey, weight: c.weight }));
@@ -93,6 +96,11 @@ export function selectCappedCommittee(
     return true;
   });
   if (seats.length > maxSeats) seats = seats.slice(0, maxSeats);
+  if (seats.length < 10) {
+    throw new Error(
+      `FIP-109 committee requires at least 10 positive-weight unique providers, got ${seats.length}`
+    );
+  }
 
   // Iterative fixed-point 10% cap: every seat satisfies weight * 10 <= denominator.
   while (seats.length > 0) {
@@ -112,6 +120,9 @@ export function selectCappedCommittee(
     return cmpBytes(a.provider, b.provider);
   });
   const denominator = seats.reduce((acc, s) => acc + s.weight, 0n);
+  if (denominator <= 0n || seats.some((s) => s.weight <= 0n)) {
+    throw new Error("FIP-109 committee capping produced non-positive denominator or seat weight");
+  }
   const body = encodeFip109CommitteeBody(epoch, denominator, seats);
   const root = computeFip109CommitteeRoot(body);
   return { epoch, denominator, seats, body, root };
@@ -124,9 +135,43 @@ export function computeHandoverDigest(
   boundaryHeight: bigint,
   stateRoot: Uint8Array
 ): Uint8Array {
+  if (prevRoot.length !== 32) throw new Error("prevRoot must be 32 bytes");
+  if (nextRoot.length !== 32) throw new Error("nextRoot must be 32 bytes");
+  if (stateRoot.length !== 32) throw new Error("stateRoot must be 32 bytes");
   return sha3256(
     concatBytes(
       te.encode("fort:committee:handover:v1:"),
+      prevRoot,
+      nextRoot,
+      u64le(nextDenominator),
+      u64le(boundaryHeight),
+      stateRoot
+    )
+  );
+}
+
+/**
+ * Chain-bound FIP-109 handover digest helper (`[LIB-02]`) for cross-chain replay protection
+ * when both endpoints opt into explicit `(chainId, genesisHash)` binding.
+ */
+export function computeHandoverDigestChainBound(
+  chainId: bigint | number,
+  genesisHash: Uint8Array,
+  prevRoot: Uint8Array,
+  nextRoot: Uint8Array,
+  nextDenominator: bigint,
+  boundaryHeight: bigint,
+  stateRoot: Uint8Array
+): Uint8Array {
+  if (genesisHash.length !== 32) throw new Error("genesisHash must be 32 bytes");
+  if (prevRoot.length !== 32) throw new Error("prevRoot must be 32 bytes");
+  if (nextRoot.length !== 32) throw new Error("nextRoot must be 32 bytes");
+  if (stateRoot.length !== 32) throw new Error("stateRoot must be 32 bytes");
+  return sha3256(
+    concatBytes(
+      te.encode("fort:committee:handover:v2:"),
+      u64le(chainId),
+      genesisHash,
       prevRoot,
       nextRoot,
       u64le(nextDenominator),
@@ -172,35 +217,152 @@ export interface HandoverResult {
   reason?: string;
 }
 
+function cloneCommitteeSnapshot(snap: CommitteeSnapshot): CommitteeSnapshot {
+  return {
+    epoch: snap.epoch,
+    denominator: snap.denominator,
+    seats: snap.seats.map((s) => ({
+      provider: new Uint8Array(s.provider),
+      pubkey: new Uint8Array(s.pubkey),
+      weight: s.weight,
+    })),
+    body: new Uint8Array(snap.body),
+    root: new Uint8Array(snap.root),
+  };
+}
+
+export interface CommitteeChainContext {
+  chainId: bigint;
+  genesisHash: Uint8Array;
+}
+
+function validateCommitteeSnapshot(snap: CommitteeSnapshot): string | null {
+  if (!snap) return "committee snapshot is required";
+  if (snap.denominator <= 0n) {
+    return "committee denominator must be positive";
+  }
+  if (!Array.isArray(snap.seats) || snap.seats.length < 10) {
+    return "committee has fewer than 10 eligible seats";
+  }
+  if (snap.seats.length > 100) {
+    return `committee exceeds FIP-109 maximum of 100 seats (got ${snap.seats.length})`;
+  }
+  if (!(snap.root instanceof Uint8Array) || snap.root.length !== 32) {
+    return "committee root must be 32 bytes";
+  }
+  const seenProviders = new Set<string>();
+  let weightSum = 0n;
+  for (const seat of snap.seats) {
+    if (!seat || !(seat.provider instanceof Uint8Array) || seat.provider.length !== 32) {
+      return "seat provider ID must be 32 bytes";
+    }
+    const provHex = bytesToHex(seat.provider);
+    if (seenProviders.has(provHex)) {
+      return `duplicate provider ${provHex} in committee`;
+    }
+    seenProviders.add(provHex);
+    if (seat.weight <= 0n) {
+      return "seat weight must be positive";
+    }
+    if (seat.weight * 10n > snap.denominator) {
+      return "seat weight exceeds 10% concentration ceiling";
+    }
+    if (!(seat.pubkey instanceof Uint8Array) || !eqBytes(deriveAddressBytes(seat.pubkey), seat.provider)) {
+      return "seat pubkey does not derive declared provider ID";
+    }
+    weightSum += seat.weight;
+  }
+  if (weightSum !== snap.denominator) {
+    return `seat weight sum ${weightSum} !== denominator ${snap.denominator}`;
+  }
+  let expectedBody: Uint8Array;
+  try {
+    expectedBody = encodeFip109CommitteeBody(snap.epoch, snap.denominator, snap.seats);
+  } catch (e) {
+    return (e as Error).message;
+  }
+  if (!(snap.body instanceof Uint8Array) || !eqBytes(expectedBody, snap.body)) {
+    return "committee body does not match canonical re-encoding of seats/epoch/denominator";
+  }
+  const recomputedRoot = computeFip109CommitteeRoot(snap.body);
+  if (!eqBytes(recomputedRoot, snap.root)) {
+    return "committee root does not match encoded 500B+ body";
+  }
+  return null;
+}
+
 /**
- * Independent FIP-109 light client (`[A13]`):
- * Holds only the pinned active committee, verifies strictly `> 2/3` weighted quorum against
- * its immutable denominator `D`, enforces proportional churn `max(1, floor(n/10))` and
- * minimum 10 eligible seats, freezes active committee on stall/insufficient quorum, and
- * verifies subsequent checkpoints under the newly promoted committee.
+ * Independent FIP-109 light client (`[A13]`, `[LIB-02]`):
+ * Holds only a deep-cloned pinned active committee, validates all committee invariants
+ * (`10 <= seats <= 100`, positive weights, 10% cap, pubkey binding, canonical body/root) on
+ * construction, verifies strictly `> 2/3` weighted quorum against its immutable denominator `D`,
+ * enforces proportional churn `max(1, floor(n/10))`, refuses to let unauthenticated/invalid
+ * `applyHandover()` inputs poison `stalled` (reserving `stalled` for explicit timeout/missed-epoch
+ * transitions via `markStalled()`), optionally binds handovers to `(chainId, genesisHash)` via
+ * `computeHandoverDigestChainBound`, and verifies subsequent checkpoints under the promoted committee.
  */
 export class Fip109LightClient {
   private active: CommitteeSnapshot;
+  private readonly chainContext?: CommitteeChainContext;
   private stalled = false;
 
-  constructor(initial: CommitteeSnapshot) {
-    this.active = initial;
+  constructor(initial: CommitteeSnapshot, chainContext?: CommitteeChainContext) {
+    const err = validateCommitteeSnapshot(initial);
+    if (err) {
+      throw new Error(`Invalid initial FIP-109 committee snapshot: ${err}`);
+    }
+    if (chainContext !== undefined) {
+      if (
+        typeof chainContext.chainId !== "bigint" ||
+        chainContext.chainId < 0n ||
+        chainContext.chainId > 0xffffffffffffffffn
+      ) {
+        throw new Error("chainContext.chainId must be a valid u64 bigint");
+      }
+      if (!(chainContext.genesisHash instanceof Uint8Array) || chainContext.genesisHash.length !== 32) {
+        throw new Error("chainContext.genesisHash must be 32 bytes");
+      }
+      this.chainContext = {
+        chainId: chainContext.chainId,
+        genesisHash: new Uint8Array(chainContext.genesisHash),
+      };
+    }
+    this.active = cloneCommitteeSnapshot(initial);
   }
 
   activeCommittee(): CommitteeSnapshot {
-    return this.active;
+    return cloneCommitteeSnapshot(this.active);
   }
 
   isStalled(): boolean {
     return this.stalled;
   }
 
+  /**
+   * Explicitly transitions the light client into the stalled/frozen epoch state upon an
+   * observed epoch-boundary timeout or missed handover (`[LIB-02]`).
+   */
+  markStalled(): void {
+    this.stalled = true;
+  }
+
   verifyWeightedQuorum(digest: Uint8Array, sigs: CommitteeSignature[]): boolean {
+    if (!(digest instanceof Uint8Array) || !Array.isArray(sigs)) {
+      return false;
+    }
     const byProv = new Map<string, CommitteeSeat>();
     for (const s of this.active.seats) byProv.set(bytesToHex(s.provider), s);
     const seen = new Set<string>();
     let weight = 0n;
     for (const sig of sigs) {
+      if (
+        !sig ||
+        !(sig.provider instanceof Uint8Array) ||
+        sig.provider.length !== 32 ||
+        !(sig.signature instanceof Uint8Array)
+      ) {
+        continue;
+      }
       const hex = bytesToHex(sig.provider);
       const seat = byProv.get(hex);
       if (!seat || seen.has(hex)) continue;
@@ -213,103 +375,63 @@ export class Fip109LightClient {
   }
 
   applyHandover(msg: HandoverMessage): HandoverResult {
+    if (!msg || typeof msg !== "object") {
+      return { ok: false, reason: "handover message is required" };
+    }
     const next = msg.nextCommittee;
+    if (!(msg.prevRoot instanceof Uint8Array) || msg.prevRoot.length !== 32) {
+      return { ok: false, reason: "prevRoot must be 32 bytes" };
+    }
+    if (!(msg.stateRoot instanceof Uint8Array) || msg.stateRoot.length !== 32) {
+      return { ok: false, reason: "stateRoot must be 32 bytes" };
+    }
     if (!eqBytes(msg.prevRoot, this.active.root)) {
-      this.stalled = true;
-      return { ok: false, reason: "prevRoot mismatch; active committee frozen" };
+      return { ok: false, reason: "prevRoot mismatch; active committee unchanged" };
     }
-    if (next.epoch <= this.active.epoch) {
-      this.stalled = true;
+    if (!next || next.epoch <= this.active.epoch) {
       return {
         ok: false,
-        reason: `next epoch ${next.epoch} must exceed active epoch ${this.active.epoch}; active committee frozen`,
+        reason: `next epoch ${next?.epoch} must exceed active epoch ${this.active.epoch}; active committee unchanged`,
       };
     }
-    if (next.denominator <= 0n) {
-      this.stalled = true;
-      return { ok: false, reason: "next committee denominator must be positive; active committee frozen" };
-    }
-    if (next.seats.length < 10) {
-      this.stalled = true;
-      return { ok: false, reason: "next committee has fewer than 10 eligible seats; active committee frozen" };
-    }
-    const seenProviders = new Set<string>();
-    let weightSum = 0n;
-    for (const seat of next.seats) {
-      if (seat.provider.length !== 32) {
-        this.stalled = true;
-        return { ok: false, reason: "seat provider ID must be 32 bytes; active committee frozen" };
-      }
-      const provHex = bytesToHex(seat.provider);
-      if (seenProviders.has(provHex)) {
-        this.stalled = true;
-        return { ok: false, reason: `duplicate provider ${provHex} in next committee; active committee frozen` };
-      }
-      seenProviders.add(provHex);
-      if (seat.weight <= 0n) {
-        this.stalled = true;
-        return { ok: false, reason: "seat weight must be positive; active committee frozen" };
-      }
-      if (seat.weight * 10n > next.denominator) {
-        this.stalled = true;
-        return { ok: false, reason: "seat weight exceeds 10% concentration ceiling; active committee frozen" };
-      }
-      if (!eqBytes(deriveAddressBytes(seat.pubkey), seat.provider)) {
-        this.stalled = true;
-        return {
-          ok: false,
-          reason: "seat pubkey does not derive declared provider ID; active committee frozen",
-        };
-      }
-      weightSum += seat.weight;
-    }
-    if (weightSum !== next.denominator) {
-      this.stalled = true;
-      return {
-        ok: false,
-        reason: `seat weight sum ${weightSum} !== denominator ${next.denominator}; active committee frozen`,
-      };
+    const snapErr = validateCommitteeSnapshot(next);
+    if (snapErr) {
+      return { ok: false, reason: `${snapErr}; active committee unchanged` };
     }
     const maxChurn = maxChurnSeats(this.active.seats.length);
     const churn = countChurnChanges(this.active.seats, next.seats);
     if (churn > maxChurn) {
-      this.stalled = true;
       return {
         ok: false,
         reason: `churn ${churn} exceeds proportional cap max(1, floor(${this.active.seats.length}/10)) = ${maxChurn}`,
       };
     }
-    let expectedBody: Uint8Array;
+    let hoDigest: Uint8Array;
     try {
-      expectedBody = encodeFip109CommitteeBody(next.epoch, next.denominator, next.seats);
+      hoDigest = this.chainContext
+        ? computeHandoverDigestChainBound(
+            this.chainContext.chainId,
+            this.chainContext.genesisHash,
+            msg.prevRoot,
+            next.root,
+            next.denominator,
+            msg.boundaryHeight,
+            msg.stateRoot
+          )
+        : computeHandoverDigest(
+            msg.prevRoot,
+            next.root,
+            next.denominator,
+            msg.boundaryHeight,
+            msg.stateRoot
+          );
     } catch (e) {
-      this.stalled = true;
       return { ok: false, reason: (e as Error).message };
     }
-    if (!eqBytes(expectedBody, next.body)) {
-      this.stalled = true;
-      return {
-        ok: false,
-        reason: "nextCommittee body does not match canonical re-encoding of seats/epoch/denominator",
-      };
-    }
-    const recomputedRoot = computeFip109CommitteeRoot(next.body);
-    if (!eqBytes(recomputedRoot, next.root)) {
-      this.stalled = true;
-      return { ok: false, reason: "nextCommittee root does not match encoded 500B+ body" };
-    }
-    const hoDigest = computeHandoverDigest(
-      msg.prevRoot,
-      next.root,
-      next.denominator,
-      msg.boundaryHeight,
-      msg.stateRoot
-    );
     if (!this.verifyWeightedQuorum(hoDigest, msg.sigs)) {
-      this.stalled = true;
-      return { ok: false, reason: "insufficient weighted quorum (<= 2/3); active committee frozen" };
+      return { ok: false, reason: "insufficient weighted quorum (<= 2/3); active committee unchanged" };
     }
-    this.active = next;
+    this.active = cloneCommitteeSnapshot(next);
     this.stalled = false;
     return { ok: true };
   }

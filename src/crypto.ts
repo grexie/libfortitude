@@ -68,6 +68,9 @@ export function u64le(n: bigint | number): Uint8Array {
 }
 
 export function u128le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && (!Number.isSafeInteger(n) || n < 0)) {
+    throw new Error("u128 out of range");
+  }
   let v = BigInt(n);
   if (v < 0n || v >= 1n << 128n) throw new Error("u128 out of range");
   const b = new Uint8Array(16);
@@ -88,6 +91,9 @@ export function decodeU128Le(bytes: Uint8Array): bigint {
 }
 
 export function u256le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && (!Number.isSafeInteger(n) || n < 0)) {
+    throw new Error("uint256 out of range");
+  }
   let v = BigInt(n);
   if (v < 0n || v >= 1n << 256n) throw new Error("uint256 out of range");
   const b = new Uint8Array(32);
@@ -108,6 +114,9 @@ export function decodeU256Le(bytes: Uint8Array): bigint {
 }
 
 export function i256le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isSafeInteger(n)) {
+    throw new Error("int256 out of range");
+  }
   let v = BigInt(n);
   const min = -(1n << 255n);
   const max = (1n << 255n) - 1n;
@@ -132,6 +141,9 @@ export function stringifyJsonWithBigInt(value: unknown): string {
   const raw = JSON.stringify(value, (_k, v) =>
     typeof v === "bigint" ? `${sentinel}${v.toString()}${sentinel}` : v
   );
+  if (raw === undefined) {
+    throw new TypeError("Value cannot be serialized to JSON");
+  }
   return raw.replace(new RegExp(`"${sentinel}(-?\\d+)${sentinel}"`, "g"), "$1");
 }
 
@@ -196,8 +208,10 @@ export function deriveFortAddress(pubkey: Uint8Array): string {
 
 /**
  * @deprecated Legacy SHA3-256 spend public key derivation — INCOMPATIBLE with Protocol V8
- * KoalaBear + Poseidon2 shielded notes. Use `zkDeriveSpendPk()` / `wallet.shieldedPaymentAddress`
- * (or `getWalletShieldedAddress(wallet)`) instead (`[LIB-C03]`).
+ * KoalaBear + Poseidon2 shielded notes (`[LIB-C03]`, `[LIB-08]`).
+ * WARNING: Funds sent to a shielded payment address built with `deriveSpendPk()` are
+ * permanently UNSPENDABLE on Protocol V8 networks! Use `zkDeriveSpendPk()` /
+ * `wallet.shieldedPaymentAddress` / `getWalletShieldedAddress(wallet)` instead.
  */
 export function deriveSpendPk(spendKey: Uint8Array): Uint8Array {
   return sha3_256(concatBytes(SPEND_PK_DOMAIN, spendKey));
@@ -259,8 +273,10 @@ export function verifyMlDsa65(publicKey: Uint8Array, msg: Uint8Array, sig: Uint8
 
 /**
  * @deprecated Legacy SHA3-256 caller tag derivation — INCOMPATIBLE with Protocol V8
- * KoalaBear + Poseidon2 STARK-provable contract tags. Use `zkCallerTag()` /
- * `wallet.deriveContractTag()` (or `getWalletShieldedContractTag()`) instead (`[LIB-C03]`).
+ * KoalaBear + Poseidon2 STARK-provable contract tags (`[LIB-C03]`, `[LIB-08]`).
+ * WARNING: Contract balances or permissions keyed by `deriveCallerTag()` CANNOT be spent
+ * or proven with Protocol V8 STARKs! Use `zkCallerTag()` / `wallet.deriveContractTag()` /
+ * `getWalletShieldedContractTag()` instead.
  */
 export function deriveCallerTag(
   spendKey: Uint8Array,
@@ -349,6 +365,15 @@ export function hashPublicTxBody(body: TxBody): Uint8Array {
 
 /** Builds and signs a canonical v3 sender-bound ML-DSA-65 `TxEnvelope` ready for `POST /tx`. */
 export function signPublicTx(body: TxBody, keypair: FortKeypair): TxEnvelope {
+  if (typeof body.gas_price === "number" && (!Number.isSafeInteger(body.gas_price) || body.gas_price < 0)) {
+    throw new Error("signPublicTx gas_price must be a non-negative safe integer or bigint");
+  }
+  if (
+    typeof body.kind.Public.value === "number" &&
+    (!Number.isSafeInteger(body.kind.Public.value) || body.kind.Public.value < 0)
+  ) {
+    throw new Error("signPublicTx value must be a non-negative safe integer or bigint");
+  }
   if (body.kind.Public.sender !== undefined) {
     const suppliedBytes = decodeFortAddress(body.kind.Public.sender);
     if (bytesToHex(suppliedBytes) !== bytesToHex(keypair.addressBytes)) {

@@ -6,8 +6,10 @@ import {
   bytesToHex,
   archiveCommD, archiveShardRoot,
   computeAccountCommitment,
+  computeBlockHeaderHash,
   computeFip109CommitteeRoot,
   computeHandoverDigest,
+  computeHandoverDigestChainBound,
   computeLocalNoteMerklePath,
   computeReceiptDigest,
   computeUnifiedStateRoot,
@@ -24,6 +26,7 @@ import {
   referenceReplicaId,
   FIP106_OBSERVATION_PROFILE,
   Fip109LightClient,
+  FORT_ZK_WASM_SHA256,
   FortitudeRpcClient,
   hexToBytes,
   isCanonicalKoalaSpendPk,
@@ -37,15 +40,18 @@ import {
   signPublicTx,
   smtKeyHash,
   smtLeafHash,
+  smtNodeHash,
   smtValueHash,
   u32le,
   u64le,
+  u128le,
   validateKoalaTreasuryRecipient,
   verifyCertifiedArchiveRange,
   verifyCertifiedArchiveRangeTwoLevel,
   verifyFip113ChunkProof,
   verifyFinalityCertificate,
   verifyNoteMerklePath,
+  verifySmtProof,
   type FinalityCertificateJson,
   decodeI256Le,
   decodeShieldedAddress,
@@ -82,6 +88,8 @@ import {
   WEBAUTHN_PRF_DERIVATION_VERSION,
   WebAuthnPrfWallet,
   zkDeriveSpendPk,
+  zkDeriveStealthPkHash,
+  zkNoteCommitment,
   zkNullifier,
 } from "../src/index.js";
 
@@ -1069,9 +1077,13 @@ test("v0.4.5 FIP-108/113 two-level non-circular fresh-client verifier (A11)", as
   assert.equal(
     verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, {
       expectedRegistryAddress: fill32(0x99),
+      expectedManifestStorageKey: storageKey,
     }).ok,
     false
   );
+  // Omitted expectedManifestStorageKey MUST fail closed ([LIB-03])
+  // @ts-expect-error testing untyped omission
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, { expectedRegistryAddress: regAddr }).ok, false);
   // Circular manifest (segCkptH === certReg.height = 6) MUST be rejected
   assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, manifestBody: mkManifest(5n, 6n) }, pins).ok, false);
   // Bad provider/shard/offset/bytes/storageRoot/accountCommitment all rejected
@@ -1118,12 +1130,15 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dBad),
   }));
   assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2BadChurn, boundaryHeight: 100n, stateRoot, sigs: sigsFull }).ok, false);
-  assert.equal(client.isStalled(), true);
+  // [LIB-02]: invalid/unauthenticated handover MUST NOT poison client.isStalled()!
+  assert.equal(client.isStalled(), false);
   assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e1.root));
 
-  // < 10 seats MUST fail and freeze Epoch 1!
-  const e2Small = selectCappedCommittee(2n, e1Cands.slice(0, 9));
-  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2Small, boundaryHeight: 100n, stateRoot, sigs: sigsFull }).ok, false);
+  // < 10 seats MUST fail closed inside selectCappedCommittee ([LIB-02])
+  assert.throws(() => selectCappedCommittee(2n, e1Cands.slice(0, 9)), /at least 10/);
+  // Explicit timeout/missed-epoch transition sets stalled, cleared upon valid handover
+  client.markStalled();
+  assert.equal(client.isStalled(), true);
 
   // Valid 1-seat churn (drop 11, admit 12)
   const e2 = selectCappedCommittee(2n, [
@@ -1812,4 +1827,309 @@ test("[v0.5.1 LIB-C03 + LIB-M02 + LIB-L01] forts2: checksum, hexToBytes/u32le/u6
       }),
     /decimals/
   );
+});
+
+test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bit-order, safe-int & JSON/receipt checks", async () => {
+  // LIB-01: FORT_ZK_WASM_SHA256 matches actual wasm/fort_zk.wasm
+  assert.match(FORT_ZK_WASM_SHA256, /^[0-9a-f]{64}$/);
+  const { sha256 } = await import("@noble/hashes/sha2");
+  const wasmPath = path.resolve(process.cwd(), "wasm/fort_zk.wasm");
+  assert.equal(bytesToHex(sha256(fs.readFileSync(wasmPath))), FORT_ZK_WASM_SHA256);
+
+  // LIB-02: Fip109LightClient constructor validates invariants; computeHandoverDigest enforces 32B roots
+  const fill32 = (b: number) => new Uint8Array(32).fill(b);
+  assert.throws(
+    () => computeHandoverDigest(new Uint8Array(31), fill32(1), 100n, 1n, fill32(2)),
+    /prevRoot must be 32 bytes/
+  );
+  assert.throws(
+    () => computeHandoverDigest(fill32(1), new Uint8Array(16), 100n, 1n, fill32(2)),
+    /nextRoot must be 32 bytes/
+  );
+  assert.throws(
+    () => computeHandoverDigest(fill32(1), fill32(2), 100n, 1n, new Uint8Array(33)),
+    /stateRoot must be 32 bytes/
+  );
+  const chainBoundDigest = computeHandoverDigestChainBound(4314, fill32(9), fill32(1), fill32(2), 100n, 1n, fill32(3));
+  assert.equal(chainBoundDigest.length, 32);
+
+  const kps12 = Array.from({ length: 12 }, (_, i) => mlDsa65FromSeed(fill32(0xb0 + i)));
+  const snap12 = selectCappedCommittee(
+    1n,
+    kps12.map((k) => ({ provider: k.addressBytes, pubkey: k.publicKey, weight: 1000n }))
+  );
+  assert.throws(
+    () => new Fip109LightClient({ ...snap12, denominator: 0n }),
+    /denominator/
+  );
+  assert.throws(
+    () => new Fip109LightClient({ ...snap12, seats: snap12.seats.slice(0, 9) }),
+    /fewer than 10/
+  );
+  assert.throws(
+    () =>
+      new Fip109LightClient({
+        ...snap12,
+        seats: snap12.seats.map((s, idx) => (idx === 0 ? { ...s, pubkey: kps12[1].publicKey } : s)),
+      }),
+    /pubkey/
+  );
+  const badRootSnap = { ...snap12, root: fill32(0xee) };
+  assert.throws(() => new Fip109LightClient(badRootSnap), /root/);
+
+  // LIB-03: verifySmtProof enforces depth <= 256 and exact MSB-first keyHash bit direction
+  const kh = smtKeyHash(new TextEncoder().encode("test-key"));
+  const vh = smtValueHash(new TextEncoder().encode("test-val"));
+  const sib0 = fill32(0x11);
+  const sib1 = fill32(0x22);
+  // depth 1 is bottom step (i=0), depth 0 is top step (i=1)
+  const bit1 = ((kh[0] >> 6) & 1) !== 0;
+  const bit0 = ((kh[0] >> 7) & 1) !== 0;
+  const step0 = { isRightSibling: !bit1, siblingHash: sib0 };
+  const step1 = { isRightSibling: !bit0, siblingHash: sib1 };
+  const leaf = smtLeafHash(kh, vh);
+  const lvl1 = step0.isRightSibling ? smtNodeHash(leaf, sib0) : smtNodeHash(sib0, leaf);
+  const expectedRoot = step1.isRightSibling ? smtNodeHash(lvl1, sib1) : smtNodeHash(sib1, lvl1);
+  assert.equal(verifySmtProof(kh, vh, [step0, step1], expectedRoot), true);
+  // Flipping bit direction MUST fail even if root were recomputed with flipped step!
+  const flippedStep0 = { isRightSibling: bit1, siblingHash: sib0 };
+  const badLvl1 = flippedStep0.isRightSibling ? smtNodeHash(leaf, sib0) : smtNodeHash(sib0, leaf);
+  const badRoot = step1.isRightSibling ? smtNodeHash(badLvl1, sib1) : smtNodeHash(sib1, badLvl1);
+  assert.equal(verifySmtProof(kh, vh, [flippedStep0, step1], badRoot), false);
+  // Depth > 256 MUST fail
+  const tooDeep = Array.from({ length: 257 }, () => ({ isRightSibling: true, siblingHash: fill32(1) }));
+  assert.equal(verifySmtProof(kh, vh, tooDeep, expectedRoot), false);
+
+  // computeAccountCommitment validates 32B lengths & u64/u128 ranges
+  assert.throws(() => computeAccountCommitment(-1n, 0n, null, fill32(1)), /u64/);
+  assert.throws(() => computeAccountCommitment(0n, -1n, null, fill32(1)), /u128/);
+  assert.throws(() => computeAccountCommitment(0n, 0n, new Uint8Array(16), fill32(1)), /32 bytes/);
+  assert.throws(() => computeAccountCommitment(0n, 0n, null, new Uint8Array(16)), /32 bytes/);
+
+  // LIB-04: safe integer checks on u128le, u256le, i256le, signPublicTx
+  assert.throws(() => u128le(Number.MAX_SAFE_INTEGER + 1), /u128 out of range/);
+  assert.throws(() => u128le(1.5), /u128 out of range/);
+  assert.throws(() => u256le(Number.MAX_SAFE_INTEGER + 1), /uint256 out of range/);
+  assert.throws(() => i256le(Number.MAX_SAFE_INTEGER + 1), /int256 out of range/);
+  assert.throws(() => i256le(1.5), /int256 out of range/);
+  const kp = kps12[0];
+  assert.throws(
+    () =>
+      signPublicTx(
+        {
+          chain_id: DEFAULT_CHAIN_ID,
+          gas_limit: 50_000,
+          gas_price: 100n,
+          read_set: [],
+          write_set: [],
+          kind: { Public: { nonce: 0, to: kp.address, value: Number.MAX_SAFE_INTEGER + 1, data: [] } },
+        },
+        kp
+      ),
+    /safe integer/
+  );
+
+  // LIB-07: stringifyJsonWithBigInt rejects undefined; parseJsonSafeBigInt rejects leading zeros;
+  // computeReceiptDigest & computeBlockHeaderHash reject wrong lengths / out-of-range bytes;
+  // verifyReceiptDetailed rejects negative/unsafe block_height
+  assert.throws(() => stringifyJsonWithBigInt(undefined), TypeError);
+  assert.throws(() => parseJsonSafeBigInt('{"balance": 01}'), SyntaxError);
+  assert.throws(() => parseJsonSafeBigInt('{"x": 007}'), SyntaxError);
+  assert.throws(
+    () =>
+      computeReceiptDigest({
+        tx_hash: Array(31).fill(0),
+        block_height: 1,
+        tx_index: 0,
+        success: true,
+        status: "Success",
+        fuel_consumed: 1,
+        gas_paid: 1n,
+        base_fee_burned: 0n,
+        priority_tip: 0n,
+        deployed_contract: null,
+        output: [],
+      }),
+    /32 bytes/
+  );
+  assert.throws(
+    () =>
+      computeReceiptDigest({
+        tx_hash: Array(32).fill(256),
+        block_height: 1,
+        tx_index: 0,
+        success: true,
+        status: "Success",
+        fuel_consumed: 1,
+        gas_paid: 1n,
+        base_fee_burned: 0n,
+        priority_tip: 0n,
+        deployed_contract: null,
+        output: [],
+      }),
+    /valid byte/
+  );
+  assert.throws(
+    () =>
+      computeBlockHeaderHash({
+        chain_id: 4314,
+        protocol_version: 8,
+        upgrade_signal: null,
+        height: 1,
+        timestamp_ms: 1,
+        parent_hash: Array(16).fill(0),
+        state_root: Array(32).fill(0),
+        accounts_root: Array(32).fill(0),
+        note_root: Array(32).fill(0),
+        nullifier_root: Array(32).fill(0),
+        txs_root: Array(32).fill(0),
+        witness_root: Array(32).fill(0),
+        receipts_root: Array(32).fill(0),
+        base_fee_burned: 0n,
+        priority_tips: 0n,
+        proposer: kp.address,
+        proposer_sig_alg: "MlDsa65",
+        proposer_pubkey: [1, 2],
+      }),
+    /32 bytes/
+  );
+  const rpcDummy = new FortitudeRpcClient("https://rpc.invalid");
+  const badHRes = await verifyReceiptDetailed(
+    rpcDummy,
+    {
+      tx_hash: Array(32).fill(1),
+      block_height: -5,
+      tx_index: 0,
+      success: true,
+      status: "Success",
+      fuel_consumed: 1,
+      gas_paid: 1n,
+      base_fee_burned: 0n,
+      priority_tip: 0n,
+      deployed_contract: null,
+      output: [],
+    },
+    {} as FinalityCertificateJson
+  );
+  assert.equal(badHRes.status, "invalid");
+
+  // Post-audit LIB-02: Fip109LightClient deep-clone immutability, non-iterable sigs, chainContext binding
+  const immutClient = new Fip109LightClient(snap12, { chainId: 4314n, genesisHash: fill32(7) });
+  snap12.root[0] ^= 0xff;
+  assert.notEqual(immutClient.activeCommittee().root[0], snap12.root[0]);
+  snap12.root[0] ^= 0xff;
+  const exposed = immutClient.activeCommittee();
+  exposed.root[0] ^= 0xff;
+  assert.notEqual(immutClient.activeCommittee().root[0], exposed.root[0]);
+  assert.equal(immutClient.verifyWeightedQuorum(fill32(1), null as any), false);
+  assert.equal(immutClient.verifyWeightedQuorum(fill32(1), [null as any, undefined as any]), false);
+
+  // Post-audit LIB-04/LIB-07: strict toSafeUint128, status/success types, and verifyFinalityCertificate [256, ...] rejection
+  assert.throws(
+    () =>
+      computeReceiptDigest({
+        tx_hash: Array(32).fill(1),
+        block_height: 1,
+        tx_index: 0,
+        success: true,
+        status: "Success",
+        fuel_consumed: 1,
+        gas_paid: Number.MAX_SAFE_INTEGER + 1,
+        base_fee_burned: 0n,
+        priority_tip: 0n,
+        deployed_contract: null,
+        output: [],
+      }),
+    /safe integer/
+  );
+  assert.throws(
+    () =>
+      computeReceiptDigest({
+        tx_hash: Array(32).fill(1),
+        block_height: 1,
+        tx_index: 0,
+        success: "yes" as any,
+        status: "Success",
+        fuel_consumed: 1,
+        gas_paid: 1n,
+        base_fee_burned: 0n,
+        priority_tip: 0n,
+        deployed_contract: null,
+        output: [],
+      }),
+    /boolean/
+  );
+  assert.throws(
+    () =>
+      computeReceiptDigest({
+        tx_hash: Array(32).fill(1),
+        block_height: 1,
+        tx_index: 0,
+        success: true,
+        status: 123 as any,
+        fuel_consumed: 1,
+        gas_paid: 1n,
+        base_fee_burned: 0n,
+        priority_tip: 0n,
+        deployed_contract: null,
+        output: [],
+      }),
+    /string/
+  );
+  const badByteCert: FinalityCertificateJson = {
+    chain_id: 4314,
+    genesis_hash: Array.from(defaultGenesisHash(4314)),
+    height: 1,
+    block_hash: [256, ...Array(31).fill(0)],
+    roots: {
+      state_root: Array(32).fill(0),
+      accounts_root: Array(32).fill(0),
+      note_root: Array(32).fill(0),
+      nullifier_root: Array(32).fill(0),
+    },
+    manifest_hash: Array(32).fill(0),
+    attestations: [],
+  };
+  assert.equal(verifyFinalityCertificate(badByteCert, 4314, [kp.address], 1), false);
+
+  // Post-audit LIB-06: tryOpenShieldedNote rejects spoofed non-native assetId by default
+  await initFortZk();
+  const { ml_kem768 } = await import("@noble/post-quantum/ml-kem");
+  const { sha3_256, shake256 } = await import("@noble/hashes/sha3");
+  const wSpoof = WebAuthnPrfWallet.fromMasterSecret(fill32(0x77), 0);
+  const payAddr = wSpoof.shieldedPaymentAddress;
+  const { cipherText: kemCt, sharedSecret } = ml_kem768.encapsulate(Uint8Array.from(payAddr.viewing_ek));
+  const spoofAsset = fill32(0xab);
+  const blinding = fill32(0xcd);
+  const memo = new Uint8Array(64);
+  const pt = new Uint8Array(144);
+  pt.set(u128le(1000n), 0);
+  pt.set(spoofAsset, 16);
+  pt.set(blinding, 48);
+  pt.set(memo, 80);
+  const teLocal = new TextEncoder();
+  const concatLocal = (...ps: Uint8Array[]) => {
+    const out = new Uint8Array(ps.reduce((a, b) => a + b.length, 0));
+    let o = 0;
+    for (const p of ps) { out.set(p, o); o += p.length; }
+    return out;
+  };
+  const ks = shake256(concatLocal(teLocal.encode("fort:enc:v1:"), sharedSecret), { dkLen: 144 });
+  const ct = new Uint8Array(144);
+  for (let i = 0; i < 144; i++) ct[i] = pt[i] ^ ks[i];
+  const etagH = sha3_256(concatLocal(teLocal.encode("fort:etag:v1:"), sharedSecret));
+  const mac = sha3_256(concatLocal(teLocal.encode("fort:mac:v1:"), sharedSecret, kemCt, ct));
+  const spk = zkDeriveSpendPk(wSpoof.spendKey);
+  const stealth = zkDeriveStealthPkHash(spk, sharedSecret, blinding);
+  const spoofCommitment = zkNoteCommitment(1000n, stealth, spoofAsset, blinding);
+  const spoofEnc = {
+    kem_ciphertext: Array.from(kemCt),
+    ephemeral_tag: [etagH[0], etagH[1], etagH[2], etagH[3]] as [number, number, number, number],
+    ciphertext: Array.from(ct),
+    mac: Array.from(mac),
+  };
+  assert.equal(tryOpenShieldedNote(wSpoof, spoofCommitment, spoofEnc), null);
+  const openedOptIn = tryOpenShieldedNote(wSpoof, spoofCommitment, spoofEnc, { allowNonNative: true });
+  assert.ok(openedOptIn);
+  assert.equal(openedOptIn.value, 1000n);
 });
