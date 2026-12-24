@@ -26,6 +26,27 @@ import {
   referenceReplicaId,
   FIP106_OBSERVATION_PROFILE,
   Fip109LightClient,
+  DOM_SPEND_PK,
+  FRC34_INTERFACE_ID,
+  FRC734_INTERFACE_ID,
+  FRC3455_INTERFACE_ID,
+  FRC2634_INTERFACE_ID,
+  FRC4634_INTERFACE_ID,
+  ShieldedMapTree,
+  computeFrcDomainSeparator,
+  deriveFrcKoalaSpendSk,
+  deriveFrcOwnerPk,
+  deriveFrcStealthOwner,
+  deriveFrc34MapTag,
+  deriveFrc34EntryCommitment,
+  deriveFrc34MintNullifier,
+  deriveFrc34Nullifier,
+  encodeFrc34ShieldedMint,
+  encodeL2Proof,
+  proveForlicaCircuit,
+  zkPoseidon2HashBytes,
+  zkProveFip114L2,
+  zkVerifyFip114L2,
   FORT_ZK_WASM_SHA256,
   FortitudeRpcClient,
   hexToBytes,
@@ -2132,4 +2153,106 @@ test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bi
   const openedOptIn = tryOpenShieldedNote(wSpoof, spoofCommitment, spoofEnc, { allowNonNative: true });
   assert.ok(openedOptIn);
   assert.equal(openedOptIn.value, 1000n);
+});
+
+test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface parity", async () => {
+  // Exact cross-language FRC-165 interface ID parity with hardened `forc` contracts!
+  assert.equal("0x" + bytesToHex(FRC34_INTERFACE_ID), "0x8aca7b37");
+  assert.equal("0x" + bytesToHex(FRC734_INTERFACE_ID), "0x08239655");
+  assert.equal("0x" + bytesToHex(FRC3455_INTERFACE_ID), "0x3460c4e6");
+  assert.equal("0x" + bytesToHex(FRC2634_INTERFACE_ID), "0xccd20671");
+  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0x9d48c77a");
+
+  await initFortZk();
+  // Verify `[HIGH-06]` parity: deriveFrcOwnerPk(deriveFrcKoalaSpendSk(raw)) === zkDeriveSpendPk(raw)!
+  const rawWalletSk = new Uint8Array(32).fill(0xee);
+  const koalaSk = deriveFrcKoalaSpendSk(rawWalletSk);
+  assert.equal(bytesToHex(deriveFrcOwnerPk(koalaSk)), bytesToHex(zkDeriveSpendPk(rawWalletSk)));
+
+  const contractRaw = new Uint8Array(32).fill(0x34);
+  const domainSep = computeFrcDomainSeparator(contractRaw, 4314);
+  const minterSk = deriveFrcKoalaSpendSk(new Uint8Array(32).fill(0x11));
+  const minterComm = deriveFrcOwnerPk(minterSk);
+  const mintNonce = zkPoseidon2HashBytes(new TextEncoder().encode("sdk-mint-nonce-0"));
+  const mintNf = deriveFrc34MintNullifier(domainSep, minterSk, mintNonce);
+  const alicePk = deriveFrcOwnerPk(koalaSk);
+  const tweak = zkPoseidon2HashBytes(new TextEncoder().encode("sdk-l2-tweak"));
+  const stealth = deriveFrcStealthOwner(alicePk, tweak);
+  const zero32 = new Uint8Array(32);
+  const mapTag = deriveFrc34MapTag(domainSep, zero32, zero32);
+  const blind0 = zkPoseidon2HashBytes(new TextEncoder().encode("sdk-l2-blind0"));
+  const blind1 = zkPoseidon2HashBytes(new TextEncoder().encode("sdk-l2-blind1"));
+  const cm0 = deriveFrc34EntryCommitment(mapTag, stealth, 500n, blind0);
+  const cm1 = deriveFrc34EntryCommitment(mapTag, zero32, 0n, blind1);
+  const nf = deriveFrc34Nullifier(domainSep, koalaSk, cm0);
+  assert.equal(nf.length, 32);
+
+  // Verify ShieldedMapTree O(20) incremental root + defensive copy against caller zeroization (`[MED-06]`)!
+  const tree = new ShieldedMapTree();
+  const emptyRoot = tree.root();
+  const idx = tree.insert(cm0);
+  assert.equal(idx, 0);
+  const rootBeforeZero = bytesToHex(tree.root());
+  assert.notEqual(bytesToHex(emptyRoot), rootBeforeZero);
+  const mPath = tree.merklePath(0);
+  assert.equal(mPath.length, 20);
+  // Zeroizing returned path sibling MUST NOT corrupt tree's internal zeros/levels!
+  mPath[5][1].fill(0xff);
+  assert.equal(bytesToHex(tree.merklePath(0)[5][1]), bytesToHex(tree.zeros[5]));
+
+  // `[CRIT-09]` + `[CRIT-10]`: Prove a REAL `forc`-emitted `FRC34::shieldedMint` circuit via `proveForlicaCircuit`!
+  const frc34MintCircuit = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), "test/frc34-mint-circuit.json"), "utf8")
+  );
+  const encNotes = new TextEncoder().encode("mlkem768-sdk-mint-payload");
+  const auxHash = zkPoseidon2HashBytes(encNotes);
+  const res = proveForlicaCircuit(frc34MintCircuit, contractRaw, {
+    privateDigests: {
+      minterSk,
+      mintNonce,
+      outMap0: zero32,
+      outSlot0: zero32,
+      outStealth0: stealth,
+      outBlind0: blind0,
+      outMap1: zero32,
+      outSlot1: zero32,
+      outStealth1: zero32,
+      outBlind1: blind1,
+    },
+    privateU128s: { valOut0: 500n, valOut1: 0n },
+    publicBytes32: {
+      domainSep,
+      minterComm,
+      mintNf,
+      outCm0: cm0,
+      outCm1: cm1,
+      auxHash,
+    },
+    publicU128s: { amount: 500n },
+    zkBlindingSeedHex: "55".repeat(32),
+  });
+  assert.equal(res.proofWeight, 1);
+  assert.ok(res.proof.length > 10_000 && res.proof.length <= 196_608);
+  const encPf = encodeL2Proof(res.proof);
+  assert.equal(encPf.length, 4 + res.proof.length);
+  const calldata = encodeFrc34ShieldedMint({
+    domainSep,
+    amount: 500n,
+    minterComm,
+    mintNf,
+    outCm0: cm0,
+    outCm1: cm1,
+    auxHash,
+    encryptedNotes: encNotes,
+    zkProof: res.proof,
+  });
+  assert.ok(calldata.length > res.proof.length);
+
+  const ver = zkVerifyFip114L2(res.verifierId, res.proof, res.statementEnvelope);
+  assert.equal(ver.proofWeight, 1);
+
+  // Tampered proof MUST fail verification
+  const tampered = res.proof.slice();
+  tampered[tampered.length - 1] ^= 0x01;
+  assert.throws(() => zkVerifyFip114L2(res.verifierId, tampered, res.statementEnvelope));
 });

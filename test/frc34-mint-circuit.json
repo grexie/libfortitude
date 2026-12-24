@@ -1,0 +1,285 @@
+{
+  "function_name": "shieldedMint",
+  "signature": "shieldedMint(bytes32,uint128,bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+  "selector": "0x43c13bd5",
+  "verifier_id_hex": "a9f1f0eb758b77b00688206bf121e61b191f652940660d9366115ed4c602ce3b",
+  "descriptor_hex": "46544c32445330310807010067a91b566fc12a8faea1a5fc4658d5b55cd3dd7a43a0f35a666b030cbec0a9a990155870a7dbb448ce12c02b5507695fc383a03e3ad2ea779cc32d00e3b01c48839e3c6e07790205b58a962226cf5a3e826e272d00454d1503b7ed72ca135b320acf8b6d51c2f67c5051e76db0f4ab7d9c593f66de28d615e0ada26cafef312273a72105ad16ca322b9540359a98283331f244659ca5110786240a39acadd617209c3e2f62193e3620cbe3168719a91141de3135dd20d37d6b2cdf5b26757164f4fa87505bbab40ea67a380c6a09035bfd3a1c0e467fe37864d00832c3f600347deb1a5cab8f2c01e0274b1fbd2c4f0746d9fe1991595558b83eb97cc096486a24126c5e50c8b45b194d147bae87c1368053a4362a59de2b0e3de14f4a238933662832699d91c75b0cf95b05307f761b0da312197e2a3858f9d83e344a0f0d3c20a19e743d5aaa387a6a4c688c82b21bb7a7b93079c59102ceebc83abcaf0058fe70b50ad7d2b2357e31bf725a912d1fdaa14a28f889f921f1962f48d3fd6d14e7882c208adacd71138f7d61cb462a2ae7c70f366fa59076d74acb52d21cbb38caf4c1136a53232e11cf246f85aa294b041aea1775c8710cd38d641aa351bf77e57489743126dc2b0eec150e1afabf08228fc7497b99e63718623245928eab39b4f6fc0c101a6370ee8f5e327b0c3d4e5f38a80e65d58c1ba8fae11077411c71baee536d8376b93dcdb0031e8a0c53292ef1ab3c5a7d323a2a1f0417b70efc35",
+  "log_rows": 8,
+  "proof_weight": 1,
+  "num_public_blocks": 7,
+  "public_bindings": [
+    {
+      "CanonicalDigest": {
+        "param_name": "minterComm"
+      }
+    },
+    {
+      "CanonicalDigest": {
+        "param_name": "mintNf"
+      }
+    },
+    {
+      "CanonicalDigest": {
+        "param_name": "domainSep"
+      }
+    },
+    {
+      "CanonicalDigest": {
+        "param_name": "outCm0"
+      }
+    },
+    {
+      "CanonicalDigest": {
+        "param_name": "outCm1"
+      }
+    },
+    {
+      "Uint128Limbs": {
+        "param_name": "amount"
+      }
+    },
+    {
+      "CanonicalDigest": {
+        "param_name": "auxHash"
+      }
+    }
+  ],
+  "private_bindings": [
+    {
+      "InitReg": {
+        "name": "minterSk",
+        "reg_idx": 0
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "mintNonce",
+        "witness_idx": 0
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outMap0",
+        "witness_idx": 1
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outSlot0",
+        "witness_idx": 2
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outStealth0",
+        "witness_idx": 3
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outBlind0",
+        "witness_idx": 4
+      }
+    },
+    {
+      "Uint128Val": {
+        "name": "valOut0",
+        "val_idx": 0
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outMap1",
+        "witness_idx": 5
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outSlot1",
+        "witness_idx": 6
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outStealth1",
+        "witness_idx": 7
+      }
+    },
+    {
+      "WitnessDigest": {
+        "name": "outBlind1",
+        "witness_idx": 8
+      }
+    },
+    {
+      "Uint128Val": {
+        "name": "valOut1",
+        "val_idx": 1
+      }
+    },
+    {
+      "Uint128Val": {
+        "name": "__pub_amount",
+        "val_idx": 2
+      }
+    }
+  ],
+  "program": {
+    "name": "FRC34::shieldedMint",
+    "log_rows": 8,
+    "num_public_blocks": 7,
+    "num_witness_digests": 9,
+    "num_merkle_paths": 0,
+    "ops": [
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179910401,
+          "inputs": [
+            {
+              "Reg": 0
+            }
+          ],
+          "out_reg": null,
+          "bind_pub": 0,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179923463,
+          "inputs": [
+            {
+              "Pub": 2
+            },
+            {
+              "Reg": 0
+            },
+            {
+              "Witness": 0
+            }
+          ],
+          "out_reg": null,
+          "bind_pub": 1,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179923458,
+          "inputs": [
+            {
+              "Pub": 2
+            },
+            {
+              "Witness": 1
+            },
+            {
+              "Witness": 2
+            }
+          ],
+          "out_reg": 0,
+          "bind_pub": null,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179923459,
+          "inputs": [
+            {
+              "Reg": 0
+            },
+            {
+              "Witness": 3
+            },
+            {
+              "Val": 0
+            },
+            {
+              "Witness": 4
+            }
+          ],
+          "out_reg": null,
+          "bind_pub": 3,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179923458,
+          "inputs": [
+            {
+              "Pub": 2
+            },
+            {
+              "Witness": 5
+            },
+            {
+              "Witness": 6
+            }
+          ],
+          "out_reg": 0,
+          "bind_pub": null,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Poseidon2Sponge": {
+          "dom": 1179923459,
+          "inputs": [
+            {
+              "Reg": 0
+            },
+            {
+              "Witness": 7
+            },
+            {
+              "Val": 1
+            },
+            {
+              "Witness": 8
+            }
+          ],
+          "out_reg": null,
+          "bind_pub": 4,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "Move": {
+          "src": {
+            "Val": 2
+          },
+          "out_reg": null,
+          "bind_pub": 5,
+          "bind_pub_if_active": null
+        }
+      },
+      {
+        "U128LinearEq": {
+          "coeffs": [
+            -1,
+            -1,
+            1,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "const_limb0": 0
+        }
+      },
+      {
+        "Move": {
+          "src": {
+            "Pub": 6
+          },
+          "out_reg": null,
+          "bind_pub": null,
+          "bind_pub_if_active": null
+        }
+      }
+    ]
+  }
+}

@@ -39,7 +39,7 @@ export const KOALA_PRIME = 0x7f000001;
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "d4c76ccfaa700fbbdead8b2833b8da8f470eb45b3f1d9e9696b7c15abf8e3ceb";
+  "6f0ee89cf20bda1eeee5a9a0f363d67cedede4f4eeb02cf80f32fd39a9c24a51";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -125,6 +125,8 @@ interface FortZkExports {
   fort_zk_out_len(): number;
   fort_zk_hash_op(ptr: number, len: number): number;
   fort_zk_prove(ptr: number, len: number): number;
+  fort_zk_prove_l2(ptr: number, len: number): number;
+  fort_zk_verify_l2(ptr: number, len: number): number;
 }
 
 let zkExports: FortZkExports | null = null;
@@ -237,7 +239,10 @@ export function isFortZkReady(): boolean {
   return zkExports !== null;
 }
 
-function callZkJson(fnName: "fort_zk_hash_op" | "fort_zk_prove", payload: unknown): any {
+function callZkJson(
+  fnName: "fort_zk_hash_op" | "fort_zk_prove" | "fort_zk_prove_l2" | "fort_zk_verify_l2",
+  payload: unknown
+): any {
   if (!zkExports) {
     throw new Error("fort-zk Wasm module not initialized; await initFortZk() first");
   }
@@ -353,6 +358,113 @@ export function zkValueCommitment(value: bigint, blinding: Uint8Array): Uint8Arr
     blinding_hex: bytesToHex(blinding),
   });
   return hexToBytes(r.hex);
+}
+
+/** FIP-114 Level 1/2: KoalaBear width-16 Poseidon2 algebraic sponge hash over arbitrary bytes (<= 64 KiB). */
+export function zkPoseidon2HashBytes(data: Uint8Array): Uint8Array {
+  const r = callZkJson("fort_zk_hash_op", {
+    op: "Poseidon2HashBytes",
+    data_hex: bytesToHex(data),
+  });
+  return hexToBytes(r.hex);
+}
+
+/** FIP-114 Level 1/2: Strict 2-to-1 KoalaBear Poseidon2-16 Merkle compression. */
+export function zkPoseidon2Compress(left: Uint8Array, right: Uint8Array): Uint8Array {
+  const r = callZkJson("fort_zk_hash_op", {
+    op: "Poseidon2Compress",
+    left_hex: bytesToHex(left),
+    right_hex: bytesToHex(right),
+  });
+  return hexToBytes(r.hex);
+}
+
+/** FIP-114 Level 2: Domain-separated Poseidon2-16 algebraic sponge over 0..=16 canonical KoalaBear 32B digests. */
+export function zkPoseidon2Sponge(domain: number, inputs: readonly Uint8Array[]): Uint8Array {
+  const r = callZkJson("fort_zk_hash_op", {
+    op: "Poseidon2Sponge",
+    domain,
+    inputs_hex: inputs.map((b) => bytesToHex(b)),
+  });
+  return hexToBytes(r.hex);
+}
+
+/** FIP-114 Level 2: Canonical 5x26-bit limb + 3-zero-padded 32B KoalaBear encoding of a u128 integer. */
+export function zkU128ToLimbs5Pad8(value: bigint): Uint8Array {
+  if (value < 0n || value > (1n << 128n) - 1n) {
+    throw new RangeError("u128 value out of range");
+  }
+  const r = callZkJson("fort_zk_hash_op", {
+    op: "U128ToLimbs5Pad8",
+    value: value.toString(),
+  });
+  return hexToBytes(r.hex);
+}
+
+/** FIP-114 Level 2: Returns the 21 canonical KoalaBear depth-0..=20 empty Merkle subtree hashes. */
+export function zkEmptySubtreeHashes(): Uint8Array[] {
+  const r = callZkJson("fort_zk_hash_op", { op: "EmptySubtreeHashes" });
+  const raw = hexToBytes(r.hex);
+  const out: Uint8Array[] = [];
+  for (let i = 0; i + 32 <= raw.length; i += 32) {
+    out.push(raw.slice(i, i + 32));
+  }
+  return out;
+}
+
+export interface Fip114L2ProveRequest {
+  program: unknown;
+  init_regs_hex: string[];
+  digests_hex: string[];
+  values: string[];
+  active_flag: boolean;
+  merkle_paths: Array<Array<[boolean, string]>>;
+  public_blocks_hex: string[];
+  zk_blinding_seed_hex?: string;
+}
+
+export interface Fip114L2ProveResult {
+  verifierId: Uint8Array;
+  descriptor: Uint8Array;
+  proofWeight: number;
+  proof: Uint8Array;
+  statementEnvelope: Uint8Array;
+}
+
+/** Generates a real blinded Plonky3 KoalaBear + Poseidon2-16 FIP-114 Level 2 ZK-STARK proof in Wasm. */
+export function zkProveFip114L2(req: Fip114L2ProveRequest): Fip114L2ProveResult {
+  const generatedSeed = req.zk_blinding_seed_hex ? null : randomBytes32();
+  try {
+    const seedHex = req.zk_blinding_seed_hex ?? bytesToHex(generatedSeed!);
+    const r = callZkJson("fort_zk_prove_l2", {
+      ...req,
+      zk_blinding_seed_hex: seedHex,
+    });
+    return {
+      verifierId: hexToBytes(r.verifier_id_hex),
+      descriptor: hexToBytes(r.descriptor_hex),
+      proofWeight: Number(r.proof_weight),
+      proof: hexToBytes(r.proof_hex),
+      statementEnvelope: hexToBytes(r.statement_envelope_hex),
+    };
+  } finally {
+    if (generatedSeed) generatedSeed.fill(0);
+  }
+}
+
+/** Cold-verifies a FIP-114 Level 2 FTL2PF01 proof against its FTL2ST01 statement envelope and pinned verifierId. */
+export function zkVerifyFip114L2(
+  verifierId: Uint8Array | string,
+  proof: Uint8Array | string,
+  statementEnvelope: Uint8Array | string
+): { proofWeight: number } {
+  const toHex = (v: Uint8Array | string) => (typeof v === "string" ? v : bytesToHex(v));
+  const r = callZkJson("fort_zk_verify_l2", {
+    verifier_id_hex: toHex(verifierId),
+    proof_hex: toHex(proof),
+    statement_envelope_hex: toHex(statementEnvelope),
+  });
+  return { proofWeight: Number(r.proof_weight) };
 }
 
 export function zkCallerTag(
