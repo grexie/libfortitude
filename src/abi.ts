@@ -12,8 +12,21 @@ import { bytesToHex, concatBytes, sha3256 } from "./crypto.js";
 const te = new TextEncoder();
 const td = new TextDecoder();
 
-/** Computes the canonical 4-byte FIP-4 method selector (`SHA3-256(sig)[0..4]`). */
+/**
+ * Canonical reserved 4-byte constructor / `init` opcode selector (`0x00000000`, never SHA3-hashed).
+ * Enables universal host-level creator/copier enforcement on `init` across all contracts (`Protocol V12`).
+ */
+export const INIT_SELECTOR: Uint8Array = new Uint8Array([0x00, 0x00, 0x00, 0x00]);
+
+/**
+ * Computes the canonical 4-byte FIP-4 method selector:
+ * - Special-cased opcode `0x00000000` for `init` / `init(...)` (never SHA3-hashed).
+ * - `SHA3-256(sig)[0..4]` for all other methods.
+ */
 export function fip4Selector(signature: string): Uint8Array {
+  if (signature === "init" || signature.startsWith("init(")) {
+    return INIT_SELECTOR.slice();
+  }
   return sha3256(te.encode(signature)).slice(0, 4);
 }
 

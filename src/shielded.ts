@@ -12,11 +12,13 @@
 
 import { sha256 } from "@noble/hashes/sha2";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { FIXED_FORT_FEES, fixedResourceBaseFee } from "./economics.js";
 import {
   bytesToHex,
   concatBytes,
   decodeFortAddress,
   decodeU128Le,
+  deriveContractAddress,
   deriveFortAddress,
   hexToBytes,
   sha3256,
@@ -1038,9 +1040,9 @@ export function buildShieldedTransferTx(params: {
   if (anchorRoot.length !== 32) {
     throw new Error("anchorRoot must be 32 bytes");
   }
-  const fee = params.fee ?? 5_000_000n;
+  const fee = params.fee ?? FIXED_FORT_FEES.transfer;
   const gasLimit = params.gasLimit ?? 200_000;
-  const gasPrice = params.gasPrice ?? 100n;
+  const gasPrice = params.gasPrice ?? 1_000_000n;
   const readSet = params.readSet ?? [];
   const writeSet = params.writeSet ?? [];
   if (amount < 0n) throw new Error("Shielded transfer amount must be non-negative");
@@ -1210,9 +1212,20 @@ export function buildShieldedContractCallTx(params: {
   if (anchorRoot.length !== 32) {
     throw new Error("anchorRoot must be 32 bytes");
   }
-  const fee = params.fee ?? 10_000_000n;
-  const gasLimit = params.gasLimit ?? 800_000;
-  const gasPrice = params.gasPrice ?? 100n;
+  const defaultCallFuel = 800_000;
+  const defaultCallFee = fixedResourceBaseFee({ kind: "call", fuelLimit: BigInt(defaultCallFuel) });
+  const gasLimit =
+    params.gasLimit !== undefined
+      ? params.gasLimit
+      : params.fee !== undefined &&
+          params.fee >= FIXED_FORT_FEES.simpleCall &&
+          params.fee < defaultCallFee
+        ? Math.max(Number(FIXED_FORT_FEES.simpleCallFuel), Number(params.fee / 1_000_000n))
+        : defaultCallFuel;
+  const fee =
+    params.fee ??
+    fixedResourceBaseFee({ kind: "call", fuelLimit: BigInt(Math.max(1, gasLimit)) });
+  const gasPrice = params.gasPrice ?? 1_000_000n;
   const readSet = params.readSet ?? [];
   const writeSet = params.writeSet ?? [];
   const attachedValue = params.attachedValue ?? 0n;
@@ -1356,6 +1369,111 @@ export function buildShieldedContractCallTx(params: {
   }
 }
 
+const FORTDEP1_MAGIC = new TextEncoder().encode("FORTDEP1");
+const FORTCLN1_MAGIC = new TextEncoder().encode("FORTCLN1");
+
+/**
+ * Wraps contract bytecode in a Protocol V12 `FORTDEP1` creator-locked deploy envelope:
+ * `b"FORTDEP1" || creator_tag(32B) || bytecode`.
+ * Until `creator_tag` completes `0x00000000` (`init`), every other caller is blocked at the host level.
+ */
+export function encodeFortDeployEnvelope(
+  creatorTag: Uint8Array,
+  bytecode: Uint8Array
+): Uint8Array {
+  if (!(creatorTag instanceof Uint8Array) || creatorTag.length !== 32) {
+    throw new Error("creatorTag must be 32 bytes");
+  }
+  if (!(bytecode instanceof Uint8Array) || bytecode.length === 0) {
+    throw new Error("bytecode must be non-empty");
+  }
+  return concatBytes(FORTDEP1_MAGIC, creatorTag, bytecode);
+}
+
+/**
+ * Encodes a Protocol V12 `FORTCLN1` code-copy deploy payload (exact 72 bytes):
+ * `b"FORTCLN1" || source_contract_addr(32B) || creator_tag(32B)`.
+ * Copies deployed bytecode from `sourceContractAddress` without re-uploading it, locking `0x00000000`
+ * (`init`) strictly to `creatorTag` (pass 32 zero bytes for stateless contracts without `init`).
+ */
+export function encodeFortClonePayload(
+  sourceContractAddress: string,
+  creatorTag: Uint8Array
+): Uint8Array {
+  if (!(creatorTag instanceof Uint8Array) || creatorTag.length !== 32) {
+    throw new Error("creatorTag must be 32 bytes");
+  }
+  const srcBytes = decodeFortAddress(sourceContractAddress);
+  return concatBytes(FORTCLN1_MAGIC, srcBytes, creatorTag);
+}
+
+/**
+ * Builds and proves a Protocol V12 anonymous code-copy deployment (`FORTCLN1`) copying bytecode from
+ * an existing deployed contract (`sourceContractAddress` + `sourceCodeHash`) to a fresh deterministic
+ * address, with `0x00000000` (`init`) locked exclusively to the creator wallet's scoped `caller_tag`!
+ */
+export function buildShieldedCloneDeployTx(params: {
+  wallet: WebAuthnPrfWallet;
+  spends: ShieldedSpendArg[];
+  sourceContractAddress: string;
+  sourceCodeHash: Uint8Array | string;
+  deploySalt?: Uint8Array | string;
+  callerTagSalt?: Uint8Array | string;
+  creatorOnlyInit?: boolean;
+  fee?: bigint;
+  gasLimit?: number;
+  gasPrice?: bigint;
+  readSet?: StateKey[];
+  writeSet?: StateKey[];
+  anchorRoot: Uint8Array;
+  chainId: number;
+  genesisHash?: Uint8Array;
+}): { tx: ShieldedTxEnvelope; contractAddress: string; creatorTag: Uint8Array } {
+  const codeHash =
+    typeof params.sourceCodeHash === "string"
+      ? hexToBytes(params.sourceCodeHash.trim())
+      : params.sourceCodeHash.slice();
+  if (codeHash.length !== 32) {
+    throw new Error(`sourceCodeHash must be 32 bytes (got ${codeHash.length})`);
+  }
+  const deploySalt =
+    params.deploySalt === undefined
+      ? randomBytes32()
+      : typeof params.deploySalt === "string"
+        ? hexToBytes(params.deploySalt.trim())
+        : params.deploySalt.slice();
+  const zeroContract = new Uint8Array(32);
+  const tagSalt =
+    params.callerTagSalt === undefined
+      ? zeroContract
+      : typeof params.callerTagSalt === "string"
+        ? hexToBytes(params.callerTagSalt.trim())
+        : params.callerTagSalt.slice();
+  const deployCallerTag = zkCallerTag(params.wallet.spendKey, zeroContract, tagSalt);
+  const contractAddress = deriveContractAddress(deployCallerTag, deploySalt, codeHash);
+  const creatorTag =
+    params.creatorOnlyInit === false
+      ? new Uint8Array(32)
+      : zkCallerTag(params.wallet.spendKey, decodeFortAddress(contractAddress), zeroContract);
+  const payload = encodeFortClonePayload(params.sourceContractAddress, creatorTag);
+  const tx = buildShieldedDeployTx({
+    wallet: params.wallet,
+    spends: params.spends,
+    bytecode: payload,
+    deploySalt,
+    callerTagSalt: tagSalt,
+    fee: params.fee,
+    gasLimit: params.gasLimit,
+    gasPrice: params.gasPrice,
+    readSet: params.readSet,
+    writeSet: params.writeSet,
+    anchorRoot: params.anchorRoot,
+    chainId: params.chainId,
+    genesisHash: params.genesisHash,
+  });
+  return { tx, contractAddress, creatorTag };
+}
+
 /**
  * Builds and proves a **real post-quantum Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK anonymous
  * contract deployment** (`.solid` envelope or WASI Preview 2 `.wasm` component).
@@ -1398,8 +1516,9 @@ export function buildShieldedDeployTx(params: {
     throw new Error(`deploySalt must be 32 bytes (got ${deploySalt.length})`);
   }
   const gasLimit = params.gasLimit ?? Math.max(1_000_000, 350_000 + bytecode.length * 20);
-  const gasPrice = params.gasPrice ?? 100n;
-  const fee = params.fee ?? BigInt(gasLimit) * gasPrice;
+  const gasPrice = params.gasPrice ?? 1_000_000n;
+  const fee =
+    params.fee ?? fixedResourceBaseFee({ kind: "deploy", codeBytes: BigInt(bytecode.length) });
   const readSet = params.readSet ?? [];
   const writeSet = params.writeSet ?? [];
   if (fee < 0n) throw new Error("Shielded deploy fee must be non-negative");

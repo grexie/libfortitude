@@ -13,3 +13,4 @@ export * from "./rpc.js";
 export * from "./webauthn-prf.js";
 export * from "./packing.js";
 export * from "./economics.js";
+export * from "./frc134.js";

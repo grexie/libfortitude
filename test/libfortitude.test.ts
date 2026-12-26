@@ -3,7 +3,26 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildShieldedCloneDeployTx,
+  buildShieldedContractCallTx,
   buildShieldedDeployTx,
+  buildShieldedTransferTx,
+  computeFip115BucketStateKey,
+  computeFip115CustodyStateKey,
+  computeFrc134PkHash,
+  computeFrc134TicketId,
+  computeFrc134TicketSigningDigest,
+  computeFrc134VetoSigningDigest,
+  encodeFortClonePayload,
+  encodeFortDeployEnvelope,
+  FIXED_FORT_FEES,
+  fixedResourceBaseFee,
+  FRC134_ASSURANCE,
+  FRC134_SELECTORS,
+  FRC134_TIMEOUT_POLICY,
+  FRC134_VETO_MODE,
+  INIT_SELECTOR,
+  PROTOCOL_VERSION_V12_CLONE_INIT,
   bytesToHex,
   archiveCommD, archiveShardRoot,
   computeAccountCommitment,
@@ -2333,7 +2352,7 @@ test("v0.5.4 integrator helpers: buildShieldedDeployTx, encodeFrc4634Init Bech32
   // 3. buildShieldedDeployTx proves real KoalaBear FRI STARK anonymous contract deploy tx
   const wallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x5a), 0);
   const payAddr = wallet.shieldedPaymentAddress;
-  const sealed = sealShieldedNote(payAddr, 5_000_000_000n);
+  const sealed = sealShieldedNote(payAddr, 1_000_000_000_000n);
   const opened = tryOpenShieldedNote(wallet, sealed.note.commitment, sealed.encrypted);
   assert.ok(opened);
   const nf0 = zkNullifier(wallet.spendKey, opened.commitment);
@@ -2362,7 +2381,7 @@ test("v0.5.4 integrator helpers: buildShieldedDeployTx, encodeFrc4634Init Bech32
   assert.equal(deployTx.witness.Shielded.version, 3);
   assert.ok(deployTx.witness.Shielded.stark_proof.length > 30_000);
   assert.ok(deployTx.body.gas_limit >= 350_000 + frc34Solid.length * 20);
-  assert.equal(shielded.fee, BigInt(deployTx.body.gas_limit) * 100n);
+  assert.equal(shielded.fee, 250_000_000_000n + BigInt(frc34Solid.length) * 1_000_000n);
 
   // Deterministic contract address helper matches fort_crypto::Address::derive_contract
   const derivedAddr = deriveContractAddress(
@@ -2506,4 +2525,101 @@ test("v0.6.0 Protocol V10 BFT header v4 hashing and strict >2N/3 quorum math", (
   assert.notDeepEqual(hV11a, hV10a);
   assert.notDeepEqual(hV11a, computeBlockHeaderHash({ ...v11Base, supply_root: null }));
   assert.throws(() => computeBlockHeaderHash({ ...v11Base, supply_root: [1, 2, 3] }));
+});
+
+test("v0.7.1 V11 fixed-resource default fees & FRC-134 / FIP-115 helpers", async () => {
+  assert.equal(fixedResourceBaseFee({ kind: "transfer" }), 50_000_000_000n);
+  assert.equal(fixedResourceBaseFee({ kind: "call", fuelLimit: 100_000n }), 100_000_000_000n);
+  assert.equal(fixedResourceBaseFee({ kind: "call", fuelLimit: 800_000n }), 800_000_000_000n);
+  assert.equal(fixedResourceBaseFee({ kind: "deploy", codeBytes: 1000n }), 251_000_000_000n);
+
+  await initFortZk();
+  const wallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x71), 0);
+  const payAddr = wallet.shieldedPaymentAddress;
+  const sealed = sealShieldedNote(payAddr, 5_000_000_000_000n);
+  const opened = tryOpenShieldedNote(wallet, sealed.note.commitment, sealed.encrypted)!;
+  const nf = zkNullifier(wallet.spendKey, opened.commitment);
+  const ownedNote = { ...opened, leaf_index: 0, nullifier: nf, nullifier_hex: bytesToHex(nf) };
+  const { noteRoot, path: merklePath } = computeLocalNoteMerklePath([sealed.note.commitment], 0);
+
+  // Default transfer fee matches V11 50B floor
+  const xfer = buildShieldedTransferTx({
+    wallet,
+    spends: [{ note: ownedNote, merklePath }],
+    recipient: payAddr,
+    amount: 1_000_000n,
+    anchorRoot: noteRoot,
+    chainId: 4314,
+  });
+  assert.equal(xfer.body.kind.Shielded.fee, FIXED_FORT_FEES.transfer);
+
+  // Default contract call fee matches V11 gasLimit * 1M floor (800B for 800k default)
+  const target = encodeFortAddress(new Uint8Array(32).fill(0x22));
+  const callDefault = buildShieldedContractCallTx({
+    wallet,
+    spends: [{ note: ownedNote, merklePath }],
+    contractAddress: target,
+    payload: new Uint8Array([1, 2, 3, 4]),
+    anchorRoot: noteRoot,
+    chainId: 4314,
+  });
+  assert.equal(callDefault.body.gas_limit, 800_000);
+  assert.equal(callDefault.body.kind.Shielded.fee, 800_000_000_000n);
+
+  // Explicit simpleCall fee without gasLimit aligns gasLimit to 100_000 so V11 accepts it
+  const callSimple = buildShieldedContractCallTx({
+    wallet,
+    spends: [{ note: ownedNote, merklePath }],
+    contractAddress: target,
+    payload: new Uint8Array([1, 2, 3, 4]),
+    fee: FIXED_FORT_FEES.simpleCall,
+    anchorRoot: noteRoot,
+    chainId: 4314,
+  });
+  assert.equal(callSimple.body.gas_limit, 100_000);
+  assert.equal(callSimple.body.kind.Shielded.fee, FIXED_FORT_FEES.simpleCall);
+
+  // FIP-115 state keys & FRC-134 canonical ticket derivation
+  const bucketId = new Uint8Array(32).fill(0x42);
+  assert.equal(computeFip115CustodyStateKey(target).length, 32);
+  assert.equal(computeFip115BucketStateKey(target, bucketId).length, 32);
+  const pkHash = computeFrc134PkHash(new Uint8Array(1952).fill(0x11));
+  assert.equal(pkHash.length, 32);
+  assert.throws(() => computeFrc134PkHash(new Uint8Array(32)));
+  const tid = computeFrc134TicketId({
+    chainId: 4314,
+    genesisHash: defaultGenesisHash(4314),
+    contractAddress: target,
+    assuranceClass: FRC134_ASSURANCE.GuaranteedRouter,
+    sourceId: bucketId,
+    epoch: 1n,
+    seq: 1n,
+    payerPkHash: pkHash,
+    beneficiaryPkHash: pkHash,
+    consumerVetoPkHash: pkHash,
+    grossAmount: 1_000_000_000_000n,
+    deliveryDeadline: 20_000n,
+    satisfactionBlocks: 200n,
+    deltaFinalityBlocks: 16n,
+    vetoMode: FRC134_VETO_MODE.Burn,
+    timeoutPolicy: FRC134_TIMEOUT_POLICY.AutoRelease,
+  });
+  assert.equal(tid.length, 32);
+  assert.equal(computeFrc134TicketSigningDigest(tid, 0n).length, 32);
+  assert.equal(computeFrc134VetoSigningDigest(tid).length, 32);
+  assert.equal(FRC134_SELECTORS.registerKey.length, 4);
+
+  // Protocol V12 reserved init opcode 0x00000000 & FORTDEP1 / FORTCLN1 payloads
+  assert.equal(PROTOCOL_VERSION_V12_CLONE_INIT, 12);
+  assert.deepEqual(INIT_SELECTOR, new Uint8Array([0, 0, 0, 0]));
+  assert.equal(fip4SelectorHex("init()"), "0x00000000");
+  assert.equal(fip4SelectorHex("init(string,string,u8)"), "0x00000000");
+  const creatorTag = new Uint8Array(32).fill(0x5a);
+  const depEnv = encodeFortDeployEnvelope(creatorTag, new Uint8Array([0x00, 0x61, 0x73, 0x6d]));
+  assert.equal(depEnv.length, 44);
+  assert.equal(new TextDecoder().decode(depEnv.slice(0, 8)), "FORTDEP1");
+  const clnEnv = encodeFortClonePayload(target, creatorTag);
+  assert.equal(clnEnv.length, 72);
+  assert.equal(new TextDecoder().decode(clnEnv.slice(0, 8)), "FORTCLN1");
+  assert.equal(typeof buildShieldedCloneDeployTx, "function");
 });

@@ -120,6 +120,9 @@ export const PROTOCOL_VERSION_V10_BFT = 10;
 /** Protocol V11 (`v0.7.0`) genesis economics & FIP-104 `BlockHeader.supply_root` activation version. */
 export const PROTOCOL_VERSION_V11_GENESIS_ECON = 11;
 
+/** Protocol V12 (`v0.7.1`) creator/copier-only `0x00000000` init & contract code-copying activation version. */
+export const PROTOCOL_VERSION_V12_CLONE_INIT = 12;
+
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
   if (!Number.isInteger(n) || n <= 0) return 1;
@@ -1361,6 +1364,46 @@ export class FortitudeRpcClient {
     gist_url?: string;
   }): Promise<FaucetDripResponse> {
     return this.post("/faucet", req);
+  }
+
+  /** Fetches host-owned `FIP-115` aggregate custody state for a deployed contract (`GET /custody/{address}`). */
+  getCustodyInfo(contractAddress: string): Promise<{
+    contract: string;
+    custody_balance: string;
+    reserved_total: string;
+    free_balance: string;
+    active_bucket_count: number;
+    immutable_vesting: boolean;
+    fip115_active: boolean;
+    height: number;
+  }> {
+    return this.get(`/custody/${encodeURIComponent(contractAddress)}`);
+  }
+
+  /** Fetches a single host-owned `FIP-115` `ReservedBucket` (`GET /custody/{address}/bucket/{bucketIdHex}`). */
+  getBucket(
+    contractAddress: string,
+    bucketIdHex: string
+  ): Promise<{
+    contract: string;
+    bucket_id: string;
+    exists: boolean;
+    epoch?: number;
+    owner_id?: string;
+    beneficiary_id?: string;
+    balance?: string;
+    encumbered_balance?: string;
+    unencumbered_balance?: string;
+    acceptance_expiry?: number;
+    final_reclaim_height?: number;
+    state?: string;
+    effective_state?: string;
+    height: number;
+  }> {
+    const clean = bucketIdHex.startsWith("0x") ? bucketIdHex.slice(2) : bucketIdHex;
+    return this.get(
+      `/custody/${encodeURIComponent(contractAddress)}/bucket/${encodeURIComponent(clean)}`
+    );
   }
 
   /** Returns the WebSocket URL on the exact same path as the HTTP RPC endpoint. */
