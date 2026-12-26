@@ -117,6 +117,9 @@ export interface FinalityCertificateJson {
 /** Protocol V10 (`v0.6.0`) multi-operator BFT consensus activation version. */
 export const PROTOCOL_VERSION_V10_BFT = 10;
 
+/** Protocol V11 (`v0.7.0`) genesis economics & FIP-104 `BlockHeader.supply_root` activation version. */
+export const PROTOCOL_VERSION_V11_GENESIS_ECON = 11;
+
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
   if (!Number.isInteger(n) || n <= 0) return 1;
@@ -128,6 +131,8 @@ const RCPT_DOMAIN = new TextEncoder().encode("fort:rcpt:v2:");
 const RCPT_V3_DOMAIN = new TextEncoder().encode("fort:rcpt:v3:");
 const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
 const HDR_V4_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v4:");
+const HDR_V5_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v5:");
+const SUPPLY_DOMAIN = new TextEncoder().encode("fort:supply:v1:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const teRpc = new TextEncoder();
@@ -387,12 +392,43 @@ export function computeListRoot(hashes: Uint8Array[]): Uint8Array {
 }
 
 /**
+ * Computes canonical `FIP-104` `supply_root = SHA3-256("fort:supply:v1:" || 12 x u128_le)`
+ * matching `fort-node::economics::SupplySnapshot::supply_root()`.
+ */
+export function computeSupplyRoot(snap: Record<string, string | number | bigint>): Uint8Array {
+  const fields = [
+    "genesis_initial_minted",
+    "validator_rewards_emitted",
+    "validator_pending_liabilities",
+    "ecosystem_grants_emitted",
+    "community_adoption_emitted",
+    "grexie_treasury_emitted",
+    "security_research_emitted",
+    "total_base_fee_burned",
+    "total_priority_tips_paid",
+    "legacy_v5_frozen_public_tips",
+    "total_emitted",
+    "issued_net_of_burns",
+  ] as const;
+  return sha3256(
+    concatBytes(
+      SUPPLY_DOMAIN,
+      ...fields.map((k) => u128le(toSafeUint128(snap[k], `supply.${k}`)))
+    )
+  );
+}
+
+/**
  * Computes canonical SHA3-256 block hash matching `fort-node::BlockHeader::block_hash()`:
  * - Protocol `V1..=V9`: uses `fort:blk:hdr:v3:` byte-for-byte unchanged.
- * - Protocol `V10+` (`v0.6.0` BFT): uses `fort:blk:hdr:v4:` committing to `round`,
+ * - Protocol `V10` (`v0.6.0` BFT): uses `fort:blk:hdr:v4:` committing to `round`,
  *   `parent_qc_hash`, `evidence_root`, and `committee_root` (`[D-HIGH-05]`).
+ * - Protocol `V11+` (`v0.7.0` Genesis Economics): uses `fort:blk:hdr:v5:` committing to
+ *   all V4 fields plus `FIP-104` `supply_root`.
  */
 export function computeBlockHeaderHash(h: any): Uint8Array {
+  const isV5 =
+    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V11_GENESIS_ECON;
   const isV4 =
     Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V10_BFT;
   const upg =
@@ -401,7 +437,7 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
       : new Uint8Array([0]);
   const pk = toCheckedBytes(h.proposer_pubkey, undefined, "header.proposer_pubkey");
   const parts: Uint8Array[] = [
-    isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
+    isV5 ? HDR_V5_DOMAIN : isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
     u64le(h.chain_id),
     u32le(h.protocol_version),
     upg,
@@ -422,21 +458,24 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
     u32le(pk.length),
     pk,
   ];
+  const optHash = (val: unknown, label: string): Uint8Array =>
+    val !== null && val !== undefined
+      ? concatBytes(new Uint8Array([1]), toCheckedBytes(val, 32, label))
+      : new Uint8Array([0]);
   if (isV4) {
     const round = h.round ?? 0;
     if (!Number.isInteger(round) || round < 0 || round > 0xffffffff) {
       throw new RangeError("header.round must be a u32 integer");
     }
-    const optHash = (val: unknown, label: string): Uint8Array =>
-      val !== null && val !== undefined
-        ? concatBytes(new Uint8Array([1]), toCheckedBytes(val, 32, label))
-        : new Uint8Array([0]);
     parts.push(
       u32le(round),
       optHash(h.parent_qc_hash, "header.parent_qc_hash"),
       optHash(h.evidence_root, "header.evidence_root"),
       optHash(h.committee_root, "header.committee_root")
     );
+  }
+  if (isV5) {
+    parts.push(optHash(h.supply_root, "header.supply_root"));
   }
   return sha3256(concatBytes(...parts));
 }

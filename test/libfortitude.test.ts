@@ -8,8 +8,10 @@ import {
   archiveCommD, archiveShardRoot,
   computeAccountCommitment,
   computeBlockHeaderHash,
+  computeSupplyRoot,
   FORTITUDE_TESTNET_ROSTER,
   PROTOCOL_VERSION_V10_BFT,
+  PROTOCOL_VERSION_V11_GENESIS_ECON,
   strictBftQuorum,
   computeFip109CommitteeRoot,
   computeHandoverDigest,
@@ -2481,4 +2483,27 @@ test("v0.6.0 Protocol V10 BFT header v4 hashing and strict >2N/3 quorum math", (
   // Malformed V10 fields fail closed
   assert.throws(() => computeBlockHeaderHash({ ...v10Base, round: -1 }));
   assert.throws(() => computeBlockHeaderHash({ ...v10Base, parent_qc_hash: [1, 2, 3] }));
+
+  // Protocol V11 switches to fort:blk:hdr:v5: and commits FIP-104 supply_root
+  assert.equal(PROTOCOL_VERSION_V11_GENESIS_ECON, 11);
+  const supplyRoot = computeSupplyRoot({
+    genesis_initial_minted: "40000000000000000000000000",
+    validator_rewards_emitted: "0",
+    validator_pending_liabilities: "0",
+    ecosystem_grants_emitted: "0",
+    community_adoption_emitted: "0",
+    grexie_treasury_emitted: "0",
+    security_research_emitted: "0",
+    total_base_fee_burned: "0",
+    total_priority_tips_paid: "0",
+    legacy_v5_frozen_public_tips: "0",
+    total_emitted: "40000000000000000000000000",
+    issued_net_of_burns: "40000000000000000000000000",
+  });
+  assert.equal(supplyRoot.length, 32);
+  const v11Base = { ...v10Base, protocol_version: 11, supply_root: supplyRoot };
+  const hV11a = computeBlockHeaderHash(v11Base);
+  assert.notDeepEqual(hV11a, hV10a);
+  assert.notDeepEqual(hV11a, computeBlockHeaderHash({ ...v11Base, supply_root: null }));
+  assert.throws(() => computeBlockHeaderHash({ ...v11Base, supply_root: [1, 2, 3] }));
 });
