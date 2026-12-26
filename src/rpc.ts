@@ -91,6 +91,8 @@ export interface StateCheckpointJson {
     accounts_root: number[];
     note_root: number[];
     nullifier_root: number[];
+    /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
+    custody_root?: number[];
   };
   manifest_hash: number[];
   validator: string;
@@ -109,6 +111,8 @@ export interface FinalityCertificateJson {
     accounts_root: number[];
     note_root: number[];
     nullifier_root: number[];
+    /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
+    custody_root?: number[];
   };
   manifest_hash: number[];
   attestations: StateCheckpointJson[];
@@ -138,7 +142,22 @@ const HDR_V5_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v5:");
 const SUPPLY_DOMAIN = new TextEncoder().encode("fort:supply:v1:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
+const CUSTODY_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v2:custody:");
 const teRpc = new TextEncoder();
+
+/**
+ * Folds an optional FIP-115 custody root into the 3-root base `state_root`
+ * (`fort-state/src/custody.rs::fold_custody_into_state_root`).
+ */
+export function foldCustodyIntoStateRoot(
+  baseStateRoot: Uint8Array,
+  custodyRoot: Uint8Array | null | undefined
+): Uint8Array {
+  const base = toCheckedBytes(baseStateRoot, 32, "baseStateRoot");
+  if (custodyRoot == null) return base;
+  const cust = toCheckedBytes(custodyRoot, 32, "custodyRoot");
+  return sha3256(concatBytes(CUSTODY_STATE_FOLD_DOMAIN, base, cust));
+}
 
 const ALWAYS_QUOTE_INT_KEYS: ReadonlySet<string> = new Set([
   "balance",
@@ -725,10 +744,17 @@ export function finalityRejection(
   const expectedGenesis = expectedGenesisHash ?? defaultGenesisHash(expectedChainId);
   if (!eqBytes(certGenesisHash, expectedGenesis)) return "genesis";
 
-  const expectedStateRoot = sha3256(
+  const expectedBaseStateRoot = sha3256(
     concatBytes(STATE_ROOT_DOMAIN, certAccountsRoot, certNoteRoot, certNullifierRoot)
   );
-  if (!eqBytes(certStateRoot, expectedStateRoot)) return "statement";
+  let certCustodyRoot: Uint8Array | null = null;
+  if (cert.roots.custody_root !== undefined) {
+    try {
+      certCustodyRoot = toCheckedBytes(cert.roots.custody_root, 32, "cert.roots.custody_root");
+    } catch {
+      return "encoding";
+    }
+  }
 
   const distinct = new Set<string>();
   let expectedProtocolVersion: number | null = null;
@@ -780,6 +806,17 @@ export function finalityRejection(
     ) {
       return "statement";
     }
+    if (att.roots.custody_root !== undefined) {
+      let attCustody: Uint8Array;
+      try {
+        attCustody = toCheckedBytes(att.roots.custody_root, 32, "att.roots.custody_root");
+      } catch {
+        return "encoding";
+      }
+      if (certCustodyRoot === null || !eqBytes(attCustody, certCustodyRoot)) {
+        return "statement";
+      }
+    }
     if (expectedProtocolVersion === null) {
       expectedProtocolVersion = att.protocol_version;
     } else if (att.protocol_version !== expectedProtocolVersion) {
@@ -811,7 +848,22 @@ export function finalityRejection(
     }
     distinct.add(att.validator);
   }
-  return distinct.size >= effectiveMinQuorum ? null : "insufficient_distinct_votes";
+  if (distinct.size < effectiveMinQuorum) {
+    return "insufficient_distinct_votes";
+  }
+  // Protocol V1..=V10 certificates strictly commit `state_root = SHA3-256("fort:state-root:v1:" || accounts || note || nullifier)`.
+  // Protocol V11+ (`FIP-115`) folds non-empty contract custody into `state_root = SHA3-256("fort:state:v2:custody:" || base_state_root || custody_root)`
+  // while keeping the 4-field `StateRoots` wire struct backwards-compatible (`[NEW-H1]`).
+  if (expectedProtocolVersion === null || expectedProtocolVersion < PROTOCOL_VERSION_V11_GENESIS_ECON) {
+    if (certCustodyRoot !== null) return "statement";
+    if (!eqBytes(certStateRoot, expectedBaseStateRoot)) return "statement";
+  } else if (certCustodyRoot !== null) {
+    const folded = foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot);
+    if (!eqBytes(certStateRoot, folded)) return "statement";
+  } else if (certStateRoot.every((b) => b === 0)) {
+    return "statement";
+  }
+  return null;
 }
 
 /**

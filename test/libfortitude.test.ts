@@ -7,8 +7,11 @@ import {
   buildShieldedContractCallTx,
   buildShieldedDeployTx,
   buildShieldedTransferTx,
+  concatBytes,
   computeFip115BucketStateKey,
   computeFip115CustodyStateKey,
+  foldCustodyIntoStateRoot,
+  sha3256,
   computeFrc134PkHash,
   computeFrc134TicketId,
   computeFrc134TicketSigningDigest,
@@ -2618,4 +2621,103 @@ test("v0.7.1 V11 fixed-resource default fees & FRC-134 / FIP-115 helpers", async
   assert.equal(clnEnv.length, 72);
   assert.equal(new TextDecoder().decode(clnEnv.slice(0, 8)), "FORTCLN1");
   assert.equal(typeof buildShieldedCloneDeployTx, "function");
+
+  // [NEW-H1] verifyFinalityCertificate MUST accept V11/V12 FIP-115 custody-folded state_root
+  // certs signed by a trusted quorum while still strictly rejecting tampered V10 certs.
+  const v1 = mlDsa65FromSeed(new Uint8Array(32).fill(0x21));
+  const v2 = mlDsa65FromSeed(new Uint8Array(32).fill(0x22));
+  const v3 = mlDsa65FromSeed(new Uint8Array(32).fill(0x23));
+  const v4 = mlDsa65FromSeed(new Uint8Array(32).fill(0x24));
+  const roster = [v1.address, v2.address, v3.address, v4.address];
+  const gen = defaultGenesisHash(4314);
+  const accR = sha3256(new TextEncoder().encode("new-h1-accounts"));
+  const noteR = sha3256(new TextEncoder().encode("new-h1-note"));
+  const nullR = sha3256(new TextEncoder().encode("new-h1-nullifier"));
+  const custodyR = sha3256(new TextEncoder().encode("new-h1-custody"));
+  const baseStateR = computeUnifiedStateRoot(accR, noteR, nullR);
+  const foldedStateR = foldCustodyIntoStateRoot(baseStateR, custodyR);
+  const blkHash = sha3256(new TextEncoder().encode("new-h1-block-19268"));
+  const manHash = sha3256(new TextEncoder().encode("new-h1-manifest-19268"));
+  const makeCert = (protoVer: number, stateRootBytes: Uint8Array, extraCustody?: Uint8Array) => {
+    const signers = [v1, v2, v3];
+    const atts = signers.map((kp) => {
+      const digest = sha3256(
+        concatBytes(
+          new TextEncoder().encode("fort:ckpt:v2:"),
+          u64le(4314),
+          gen,
+          u32le(protoVer),
+          u64le(19268),
+          u64le(1_798_300_000_000),
+          blkHash,
+          stateRootBytes,
+          accR,
+          noteR,
+          nullR,
+          manHash,
+          kp.addressBytes
+        )
+      );
+      return {
+        chain_id: 4314,
+        genesis_hash: Array.from(gen),
+        protocol_version: protoVer,
+        height: 19268,
+        timestamp_ms: 1_798_300_000_000,
+        block_hash: Array.from(blkHash),
+        roots: {
+          state_root: Array.from(stateRootBytes),
+          accounts_root: Array.from(accR),
+          note_root: Array.from(noteR),
+          nullifier_root: Array.from(nullR),
+        },
+        manifest_hash: Array.from(manHash),
+        validator: kp.address,
+        sig_alg: "MlDsa65",
+        pubkey: Array.from(kp.publicKey),
+        signature: Array.from(signMlDsa65(kp.secretKey, digest)),
+      };
+    });
+    return {
+      chain_id: 4314,
+      genesis_hash: Array.from(gen),
+      height: 19268,
+      block_hash: Array.from(blkHash),
+      roots: {
+        state_root: Array.from(stateRootBytes),
+        accounts_root: Array.from(accR),
+        note_root: Array.from(noteR),
+        nullifier_root: Array.from(nullR),
+        ...(extraCustody ? { custody_root: Array.from(extraCustody) } : {}),
+      },
+      manifest_hash: Array.from(manHash),
+      attestations: atts,
+    };
+  };
+  assert.equal(
+    verifyFinalityCertificate(makeCert(12, foldedStateR), 4314, roster, 3, gen),
+    true,
+    "V12 custody-folded finality cert MUST verify"
+  );
+  assert.equal(
+    verifyFinalityCertificate(makeCert(12, foldedStateR, custodyR), 4314, roster, 3, gen),
+    true,
+    "V12 cert with matching optional custody_root MUST verify"
+  );
+  assert.equal(
+    verifyFinalityCertificate(
+      makeCert(12, foldedStateR, new Uint8Array(32).fill(0xee)),
+      4314,
+      roster,
+      3,
+      gen
+    ),
+    false,
+    "V12 cert with mismatched optional custody_root MUST be rejected"
+  );
+  assert.equal(
+    verifyFinalityCertificate(makeCert(10, foldedStateR), 4314, roster, 3, gen),
+    false,
+    "V10 cert MUST strictly reject non-3-root state_root"
+  );
 });

@@ -1,6 +1,10 @@
 import { sha3_256 } from "@noble/hashes/sha3";
 import { bytesToHex } from "./crypto.js";
-import { verifyFinalityCertificate, type FinalityCertificateJson } from "./rpc.js";
+import {
+  PROTOCOL_VERSION_V11_GENESIS_ECON,
+  verifyFinalityCertificate,
+  type FinalityCertificateJson,
+} from "./rpc.js";
 
 const utf8 = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -329,13 +333,16 @@ export function verifyCertifiedArchiveRange(
   const certAccountsRoot = Uint8Array.from(cert.roots.accounts_root);
   const certNoteRoot = Uint8Array.from(cert.roots.note_root);
   const certNullifierRoot = Uint8Array.from(cert.roots.nullifier_root);
-  const recomputedStateRoot = computeUnifiedStateRoot(
-    certAccountsRoot,
-    certNoteRoot,
-    certNullifierRoot
-  );
-  if (!eqBytes(recomputedStateRoot, certStateRoot)) {
-    return { ok: false, reason: "checkpoint roots fail unified state_root recomputation" };
+  const certProto = cert.attestations[0]?.protocol_version ?? 0;
+  if (certProto < PROTOCOL_VERSION_V11_GENESIS_ECON) {
+    const recomputedStateRoot = computeUnifiedStateRoot(
+      certAccountsRoot,
+      certNoteRoot,
+      certNullifierRoot
+    );
+    if (!eqBytes(recomputedStateRoot, certStateRoot)) {
+      return { ok: false, reason: "checkpoint roots fail unified state_root recomputation" };
+    }
   }
 
   let manifest: ParsedFip108Manifest;
@@ -581,7 +588,11 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   const certAccountsRoot = Uint8Array.from(certReg.roots.accounts_root);
   const certNoteRoot = Uint8Array.from(certReg.roots.note_root);
   const certNullifierRoot = Uint8Array.from(certReg.roots.nullifier_root);
-  if (!eqBytes(computeUnifiedStateRoot(certAccountsRoot, certNoteRoot, certNullifierRoot), certStateRoot)) {
+  const certRegProto = certReg.attestations[0]?.protocol_version ?? 0;
+  if (
+    certRegProto < PROTOCOL_VERSION_V11_GENESIS_ECON &&
+    !eqBytes(computeUnifiedStateRoot(certAccountsRoot, certNoteRoot, certNullifierRoot), certStateRoot)
+  ) {
     return { ok: false, reason: "registry checkpoint roots fail unified state_root recomputation" };
   }
 

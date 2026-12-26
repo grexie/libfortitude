@@ -75,6 +75,9 @@ export const FRC134_SELECTORS = Object.freeze({
   reclaimExpired: fip4Selector("reclaimExpired(bytes32,bytes)"),
 });
 
+/** `FRC-165` interface ID for `IFRC134Settlement` (XOR of the 8 canonical `FRC134_SELECTORS`). */
+export const FRC134_INTERFACE_ID = Uint8Array.of(0x23, 0x51, 0x69, 0xae);
+
 /** `FRC-134` §3.1 canonical `ML-DSA-65` public key commitment (`SHA3-256("fort:frc134:pk:v1:" || pk)`). */
 export function computeFrc134PkHash(mlDsa65Pubkey: Uint8Array): Uint8Array {
   if (!(mlDsa65Pubkey instanceof Uint8Array) || mlDsa65Pubkey.length !== 1952) {
