@@ -151,3 +151,44 @@ test("v0.5.4 transient 503 auto-retry recovers reads and quorum-gated submitTx w
   await assert.rejects(noRetry.getStatus(), FortitudeHttpError);
   assert.equal(disabledCalls, 1);
 });
+
+test("Gist verification uses separate explicit requests for both assets", async (t) => {
+  const rpc = new FortitudeRpcClient("https://rpc.invalid");
+  const sent: unknown[] = [];
+  t.mock.method(globalThis, "fetch", async (url: string, params: RequestInit) => {
+    assert.equal(url, "https://rpc.invalid/faucet");
+    const body = JSON.parse(String(params.body));
+    sent.push(body);
+    return Response.json(
+      body.issue_code ? { code: "public", claim_token: "private", expires_in: 600 } : { ok: true }
+    );
+  });
+  for (const target of [
+    { asset: "FRC20", owner_tag_hex: "aa".repeat(32) },
+    { asset: "FORT_SHIELDED", address: "forts1:fixture" },
+  ] as const) {
+    const challenge = await rpc.requestFaucetCode(target);
+    assert.deepEqual(sent.pop(), { ...target, issue_code: true });
+    const proof = { ...target, claim_token: challenge.claim_token, gist_url: "https://gist.github.com/user/12345" };
+    assert.equal((await rpc.requestFaucet(proof)).ok, true);
+    assert.deepEqual(sent.pop(), proof);
+  }
+});
+
+test("verified faucet preserves both rolling limits without Number conversion", async (t) => {
+  const rpc = new FortitudeRpcClient("https://rpc.invalid");
+  t.mock.method(globalThis, "fetch", async (url: string) => {
+    assert.equal(url, "https://rpc.invalid/faucet/info");
+    return Response.json({
+      enabled: true,
+      verification: "github-gist-v1",
+      fort_drip_amount: "500000000000000000",
+      frc20_drip_amount: "10000000000000000000",
+      github_account_cooldown_seconds: 86400,
+    });
+  });
+  const info = await rpc.getFaucetInfo();
+  assert.equal(info.fort_drip_amount, "500000000000000000");
+  assert.equal(info.frc20_drip_amount, "10000000000000000000");
+  assert.equal(info.github_account_cooldown_seconds, 86400);
+});

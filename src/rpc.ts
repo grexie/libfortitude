@@ -51,6 +51,8 @@ export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
 ];
 
 export interface NodeStatus {
+  /** Lowercase 32-byte hex. Older servers omit it. Check against a trusted pin. */
+  genesis_hash?: string;
   version?: string;
   chain_id: number;
   protocol_version?: number;
@@ -319,6 +321,22 @@ export function computeReceiptDigest(r: TxReceipt): Uint8Array {
     ? concatBytes(new Uint8Array([1]), decodeFortAddress(r.deployed_contract))
     : new Uint8Array([0]);
   const hasEvents = Array.isArray(r.events) && r.events.length > 0;
+  if (r.events !== undefined && !Array.isArray(r.events)) {
+    throw new TypeError("receipt.events must be an array");
+  }
+  if (hasEvents) {
+    if (r.events!.length > 64 || !r.success) {
+      throw new Error("invalid receipt events");
+    }
+    let remaining = 4096;
+    for (let i = 0; i < r.events!.length; i++) {
+      const ev = r.events![i];
+      if (!Array.isArray(ev) || ev.length === 0 || ev.length > remaining) {
+        throw new Error("invalid receipt event");
+      }
+      remaining -= ev.length;
+    }
+  }
   const parts: Uint8Array[] = [
     hasEvents ? RCPT_V3_DOMAIN : RCPT_DOMAIN,
     txHashBytes,
@@ -541,37 +559,56 @@ export async function verifyReceiptAgainstCertificate(
   return res.status === "verified";
 }
 
+export type FinalityRejection =
+  | "chain"
+  | "genesis"
+  | "threshold"
+  | "statement"
+  | "encoding"
+  | "attestation_network"
+  | "roster"
+  | "identity"
+  | "signature"
+  | "insufficient_distinct_votes";
+
 /**
- * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`, `[LIB-H09]`):
- * requires non-empty `trustedValidators` (`trustedSet.size >= minQuorum && minQuorum > 0`),
- * enforces unified `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`, consistent
- * `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
- * and ML-DSA-65 signatures over `fort:ckpt:v2:` for `>= minQuorum` distinct agreeing signers.
+ * Returns a bounded diagnostic reason if a `FinalityCertificate` is rejected, or `null` when
+ * cryptographically valid against `trustedValidators` and `expectedChainId`.
  */
-export function verifyFinalityCertificate(
+export function finalityRejection(
   cert: FinalityCertificateJson,
   expectedChainId: number,
-  trustedValidators: string[],
+  trustedValidators: readonly string[],
   minQuorum = 2,
   expectedGenesisHash?: Uint8Array
-): boolean {
-  if (
-    !cert ||
-    cert.chain_id !== expectedChainId ||
-    !Number.isInteger(minQuorum) ||
-    minQuorum <= 0
-  ) {
-    return false;
-  }
+): FinalityRejection | null {
+  if (!cert || typeof cert !== "object") return "encoding";
+  if (cert.chain_id !== expectedChainId) return "chain";
+  if (!Number.isInteger(minQuorum) || minQuorum <= 0) return "threshold";
   if (
     expectedGenesisHash !== undefined &&
     (!(expectedGenesisHash instanceof Uint8Array) || expectedGenesisHash.length !== 32)
   ) {
-    return false;
+    return "encoding";
   }
+  if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
   const trustedSet = new Set(trustedValidators);
-  if (trustedSet.size < minQuorum) return false;
-  if (!cert.roots) return false;
+  if (trustedSet.size < minQuorum) return "threshold";
+  if (
+    (expectedChainId === 4080 || expectedChainId === DEFAULT_CHAIN_ID) &&
+    FORTITUDE_TESTNET_ROSTER.every((v) => trustedSet.has(v)) &&
+    minQuorum < 2
+  ) {
+    return "threshold";
+  }
+  if (
+    !cert.roots ||
+    !Number.isSafeInteger(cert.height) ||
+    cert.height < 0 ||
+    !Array.isArray(cert.attestations)
+  ) {
+    return "encoding";
+  }
 
   let certGenesisHash: Uint8Array;
   let certBlockHash: Uint8Array;
@@ -589,64 +626,75 @@ export function verifyFinalityCertificate(
     certNoteRoot = toCheckedBytes(cert.roots.note_root, 32, "cert.roots.note_root");
     certNullifierRoot = toCheckedBytes(cert.roots.nullifier_root, 32, "cert.roots.nullifier_root");
   } catch {
-    return false;
+    return "encoding";
   }
 
   const expectedGenesis = expectedGenesisHash ?? defaultGenesisHash(expectedChainId);
-  if (!eqBytes(certGenesisHash, expectedGenesis)) return false;
+  if (!eqBytes(certGenesisHash, expectedGenesis)) return "genesis";
 
   const expectedStateRoot = sha3256(
-    concatBytes(
-      STATE_ROOT_DOMAIN,
-      certAccountsRoot,
-      certNoteRoot,
-      certNullifierRoot
-    )
+    concatBytes(STATE_ROOT_DOMAIN, certAccountsRoot, certNoteRoot, certNullifierRoot)
   );
-  if (!eqBytes(certStateRoot, expectedStateRoot)) return false;
+  if (!eqBytes(certStateRoot, expectedStateRoot)) return "statement";
 
   const distinct = new Set<string>();
   let expectedProtocolVersion: number | null = null;
-  for (const att of cert.attestations || []) {
+  for (const att of cert.attestations) {
+    if (!att || !att.roots) return "encoding";
+    if (
+      !Number.isSafeInteger(att.timestamp_ms) ||
+      att.timestamp_ms < 0 ||
+      !Number.isInteger(att.protocol_version) ||
+      att.protocol_version <= 0 ||
+      att.protocol_version > 0xffffffff ||
+      att.sig_alg !== "MlDsa65"
+    ) {
+      return "encoding";
+    }
+    let attGenesis: Uint8Array;
+    let attBlock: Uint8Array;
+    let attManifest: Uint8Array;
+    let attState: Uint8Array;
+    let attAccounts: Uint8Array;
+    let attNote: Uint8Array;
+    let attNullifier: Uint8Array;
+    let pk: Uint8Array;
+    let sig: Uint8Array;
     try {
-      if (
-        !att ||
-        !att.roots ||
-        att.chain_id !== expectedChainId ||
-        att.height !== cert.height ||
-        !Number.isInteger(att.protocol_version) ||
-        att.protocol_version <= 0
-      ) {
-        return false;
-      }
-      const attGenesis = toCheckedBytes(att.genesis_hash, 32, "att.genesis_hash");
-      const attBlock = toCheckedBytes(att.block_hash, 32, "att.block_hash");
-      const attManifest = toCheckedBytes(att.manifest_hash, 32, "att.manifest_hash");
-      const attState = toCheckedBytes(att.roots.state_root, 32, "att.roots.state_root");
-      const attAccounts = toCheckedBytes(att.roots.accounts_root, 32, "att.roots.accounts_root");
-      const attNote = toCheckedBytes(att.roots.note_root, 32, "att.roots.note_root");
-      const attNullifier = toCheckedBytes(att.roots.nullifier_root, 32, "att.roots.nullifier_root");
-      if (
-        !eqBytes(attGenesis, expectedGenesis) ||
-        !eqBytes(attBlock, certBlockHash) ||
-        !eqBytes(attManifest, certManifestHash) ||
-        !eqBytes(attState, certStateRoot) ||
-        !eqBytes(attAccounts, certAccountsRoot) ||
-        !eqBytes(attNote, certNoteRoot) ||
-        !eqBytes(attNullifier, certNullifierRoot)
-      ) {
-        return false;
-      }
-      if (expectedProtocolVersion === null) {
-        expectedProtocolVersion = att.protocol_version;
-      } else if (att.protocol_version !== expectedProtocolVersion) {
-        return false;
-      }
-      if (att.sig_alg !== "MlDsa65") return false;
-      if (!trustedSet.has(att.validator)) return false;
-      const pk = toCheckedBytes(att.pubkey, undefined, "att.pubkey");
-      const sig = toCheckedBytes(att.signature, undefined, "att.signature");
-      if (deriveFortAddress(pk) !== att.validator) return false;
+      attGenesis = toCheckedBytes(att.genesis_hash, 32, "att.genesis_hash");
+      attBlock = toCheckedBytes(att.block_hash, 32, "att.block_hash");
+      attManifest = toCheckedBytes(att.manifest_hash, 32, "att.manifest_hash");
+      attState = toCheckedBytes(att.roots.state_root, 32, "att.roots.state_root");
+      attAccounts = toCheckedBytes(att.roots.accounts_root, 32, "att.roots.accounts_root");
+      attNote = toCheckedBytes(att.roots.note_root, 32, "att.roots.note_root");
+      attNullifier = toCheckedBytes(att.roots.nullifier_root, 32, "att.roots.nullifier_root");
+      pk = toCheckedBytes(att.pubkey, undefined, "att.pubkey");
+      sig = toCheckedBytes(att.signature, undefined, "att.signature");
+    } catch {
+      return "encoding";
+    }
+    if (att.chain_id !== expectedChainId || !eqBytes(attGenesis, expectedGenesis)) {
+      return "attestation_network";
+    }
+    if (
+      att.height !== cert.height ||
+      !eqBytes(attBlock, certBlockHash) ||
+      !eqBytes(attManifest, certManifestHash) ||
+      !eqBytes(attState, certStateRoot) ||
+      !eqBytes(attAccounts, certAccountsRoot) ||
+      !eqBytes(attNote, certNoteRoot) ||
+      !eqBytes(attNullifier, certNullifierRoot)
+    ) {
+      return "statement";
+    }
+    if (expectedProtocolVersion === null) {
+      expectedProtocolVersion = att.protocol_version;
+    } else if (att.protocol_version !== expectedProtocolVersion) {
+      return "statement";
+    }
+    if (!trustedSet.has(att.validator)) return "roster";
+    try {
+      if (deriveFortAddress(pk) !== att.validator) return "identity";
       const digest = sha3256(
         concatBytes(
           CKPT_DOMAIN,
@@ -664,13 +712,30 @@ export function verifyFinalityCertificate(
           decodeFortAddress(att.validator)
         )
       );
-      if (!verifyMlDsa65(pk, digest, sig)) return false;
-      distinct.add(att.validator);
+      if (!verifyMlDsa65(pk, digest, sig)) return "signature";
     } catch {
-      return false;
+      return "signature";
     }
+    distinct.add(att.validator);
   }
-  return distinct.size >= minQuorum;
+  return distinct.size >= minQuorum ? null : "insufficient_distinct_votes";
+}
+
+/**
+ * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`, `[LIB-H09]`):
+ * requires non-empty `trustedValidators` (`trustedSet.size >= minQuorum && minQuorum > 0`),
+ * enforces unified `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`, consistent
+ * `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
+ * and ML-DSA-65 signatures over `fort:ckpt:v2:` for `>= minQuorum` distinct agreeing signers.
+ */
+export function verifyFinalityCertificate(
+  cert: FinalityCertificateJson,
+  expectedChainId: number,
+  trustedValidators: readonly string[],
+  minQuorum = 2,
+  expectedGenesisHash?: Uint8Array
+): boolean {
+  return finalityRejection(cert, expectedChainId, trustedValidators, minQuorum, expectedGenesisHash) === null;
 }
 
 export interface AccountState {
@@ -695,12 +760,30 @@ export interface TxReceipt {
   events?: number[][];
 }
 
+export type FaucetTarget =
+  | { asset: "FRC20" | "TFRC20" | "FIR1" | "TFIR1"; owner_tag_hex: string }
+  | { asset: "FORT" | "FORT_SHIELDED"; address: string }
+  | { asset: "FORT" | "FORT_SHIELDED"; shielded_address: ShieldedPaymentAddress };
+
+export interface FaucetChallenge {
+  /** Put only the code in `fortitude.txt` or GitHub's default `gistfile1.txt`. Never publish `claim_token`. */
+  code: string;
+  claim_token: string;
+  expires_in: number;
+}
+
 export interface FaucetInfo {
+  verification?: "github-gist-v1";
+  code_ttl_seconds?: number;
+  github_account_cooldown_seconds?: number;
   enabled: boolean;
   network?: string;
   chain_id?: number;
   faucet_address?: string;
+  /** Per-account rolling allowance, as an integer string in 18-decimal base units. */
   fort_drip_amount?: string;
+  /** Null if no test token is configured. Older writers may omit this field. */
+  frc20_drip_amount?: string | null;
   frc20_contract?: string | null;
   fir1_contract?: string | null;
   cooldown_seconds?: number;
@@ -1172,8 +1255,12 @@ export class FortitudeRpcClient {
     return this.get("/faucet/info");
   }
 
+  requestFaucetCode(target: FaucetTarget): Promise<FaucetChallenge> {
+    return this.post("/faucet", { ...target, issue_code: true });
+  }
+
   requestFaucet(req: {
-    asset?: "FORT" | "FORT_SHIELDED" | "FRC20" | "FIR1";
+    asset?: "FORT" | "FORT_SHIELDED" | "FRC20" | "TFRC20" | "FIR1" | "TFIR1";
     address?: string;
     owner_tag_hex?: string;
     shielded_address?: ShieldedPaymentAddress;

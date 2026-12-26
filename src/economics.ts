@@ -1,0 +1,54 @@
+// FIP-100 fixed-fort-v1. Inactive preview. No oracle, exchange rate or network call.
+const U128 = (1n << 128n) - 1n;
+function uint(n: bigint, max = U128, min = 0n): bigint {
+  if (typeof n !== "bigint" || n < min || n > max) throw new RangeError("invalid amount or overflow");
+  return n;
+}
+
+/** Integer base units per resource. One FORT is 10^18 base units. */
+export const FIXED_FORT_FEES = Object.freeze({
+  model: "fixed-fort-v1",
+  transfer: 50_000_000_000n,
+  simpleCall: 100_000_000_000n,
+  simpleCallFuel: 100_000n,
+  deploy: 250_000_000_000n,
+  perByte: 1_000_000n,
+  maxCodeBytes: 65_536n,
+});
+
+export type ResourceOperation =
+  | { kind: "transfer" }
+  | { kind: "deploy"; codeBytes: bigint }
+  | { kind: "call"; fuelLimit: bigint };
+
+/** The tip counts against the explicit FORT maximum. No unused allowance is charged. */
+export function quoteResourceFee(request: {
+  chainId: number;
+  operation: ResourceOperation;
+  tip: bigint;
+  maxTotal: bigint;
+}) {
+  if (request.chainId !== 4134) throw new Error("draft targets chain 4134");
+  const s = FIXED_FORT_FEES;
+  const op = request.operation;
+  let base: bigint;
+  switch (op.kind) {
+    case "transfer":
+      base = s.transfer;
+      break;
+    case "deploy":
+      base = uint(s.deploy + s.perByte * uint(op.codeBytes, s.maxCodeBytes, 1n));
+      break;
+    case "call": {
+      const fuel = uint(op.fuelLimit, 10_000_000n, 1n);
+      const work = uint(s.simpleCall * (fuel < s.simpleCallFuel ? s.simpleCallFuel : fuel));
+      base = (work + s.simpleCallFuel - 1n) / s.simpleCallFuel;
+      break;
+    }
+    default:
+      throw new Error("unknown operation");
+  }
+  const total = uint(base + uint(request.tip));
+  if (total > uint(request.maxTotal)) throw new Error("fee exceeds user maximum");
+  return { active: false as const, model: s.model, base, tip: request.tip, total };
+}
