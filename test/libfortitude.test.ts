@@ -8,6 +8,9 @@ import {
   archiveCommD, archiveShardRoot,
   computeAccountCommitment,
   computeBlockHeaderHash,
+  FORTITUDE_TESTNET_ROSTER,
+  PROTOCOL_VERSION_V10_BFT,
+  strictBftQuorum,
   computeFip109CommitteeRoot,
   computeHandoverDigest,
   computeHandoverDigestChainBound,
@@ -2410,4 +2413,72 @@ test("v0.5.4 integrator helpers: buildShieldedDeployTx, encodeFrc4634Init Bech32
       chainId: 4314,
     })
   );
+});
+
+test("v0.6.0 Protocol V10 BFT header v4 hashing and strict >2N/3 quorum math", () => {
+  assert.equal(PROTOCOL_VERSION_V10_BFT, 10);
+  assert.equal(strictBftQuorum(1), 1);
+  assert.equal(strictBftQuorum(2), 2);
+  assert.equal(strictBftQuorum(3), 3);
+  assert.equal(strictBftQuorum(4), 3);
+  assert.equal(strictBftQuorum(7), 5);
+  assert.equal(strictBftQuorum(10), 7);
+  assert.equal(strictBftQuorum(21), 15);
+
+  const z32 = Array.from(new Uint8Array(32));
+  const parentQc = Array.from(new Uint8Array(32).fill(0x11));
+  const evRoot = Array.from(new Uint8Array(32).fill(0x22));
+  const commRoot = Array.from(new Uint8Array(32).fill(0x33));
+  const baseHeader = {
+    chain_id: 4314,
+    protocol_version: 9,
+    upgrade_signal: null,
+    height: 12,
+    timestamp_ms: 1_700_000_000_000,
+    parent_hash: z32,
+    state_root: z32,
+    accounts_root: z32,
+    note_root: z32,
+    nullifier_root: z32,
+    txs_root: z32,
+    witness_root: z32,
+    receipts_root: z32,
+    base_fee_burned: "0",
+    priority_tips: "0",
+    proposer: FORTITUDE_TESTNET_ROSTER[0],
+    proposer_sig_alg: "MlDsa65",
+    proposer_pubkey: [1, 2, 3, 4],
+  };
+
+  // Pre-V10 ignores V4 fields and preserves fort:blk:hdr:v3:
+  const hV9a = computeBlockHeaderHash(baseHeader);
+  const hV9b = computeBlockHeaderHash({ ...baseHeader, round: 3, parent_qc_hash: parentQc });
+  assert.deepEqual(hV9a, hV9b);
+
+  // V10+ switches to fort:blk:hdr:v4: and commits round, parent_qc_hash, evidence_root, committee_root
+  const v10Base = {
+    ...baseHeader,
+    protocol_version: 10,
+    round: 0,
+    parent_qc_hash: parentQc,
+    evidence_root: null,
+    committee_root: commRoot,
+  };
+  const hV10a = computeBlockHeaderHash(v10Base);
+  const hV10OmittedRound = computeBlockHeaderHash({ ...v10Base, round: undefined });
+  assert.deepEqual(hV10a, hV10OmittedRound);
+  assert.notDeepEqual(hV10a, hV9a);
+
+  // Changing any single V10 header field changes the hash
+  assert.notDeepEqual(hV10a, computeBlockHeaderHash({ ...v10Base, round: 1 }));
+  assert.notDeepEqual(
+    hV10a,
+    computeBlockHeaderHash({ ...v10Base, parent_qc_hash: Array.from(new Uint8Array(32).fill(0x99)) })
+  );
+  assert.notDeepEqual(hV10a, computeBlockHeaderHash({ ...v10Base, evidence_root: evRoot }));
+  assert.notDeepEqual(hV10a, computeBlockHeaderHash({ ...v10Base, committee_root: null }));
+
+  // Malformed V10 fields fail closed
+  assert.throws(() => computeBlockHeaderHash({ ...v10Base, round: -1 }));
+  assert.throws(() => computeBlockHeaderHash({ ...v10Base, parent_qc_hash: [1, 2, 3] }));
 });

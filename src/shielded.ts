@@ -1369,6 +1369,7 @@ export function buildShieldedDeployTx(params: {
   spends: ShieldedSpendArg[];
   bytecode: Uint8Array;
   deploySalt?: Uint8Array | string;
+  callerTagSalt?: Uint8Array | string;
   fee?: bigint;
   gasLimit?: number;
   gasPrice?: bigint;
@@ -1415,7 +1416,15 @@ export function buildShieldedDeployTx(params: {
   let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const valBlind = randomBytes32();
-  const tagSalt = randomBytes32();
+  const tagSalt =
+    params.callerTagSalt === undefined
+      ? randomBytes32()
+      : typeof params.callerTagSalt === "string"
+        ? hexToBytes(params.callerTagSalt.trim())
+        : params.callerTagSalt.slice();
+  if (tagSalt.length !== 32) {
+    throw new Error(`callerTagSalt must be 32 bytes (got ${tagSalt.length})`);
+  }
   const zkBlindingSeed = randomBytes32();
   try {
     const selfPayAddr = getWalletShieldedAddress(wallet);

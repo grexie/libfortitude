@@ -40,14 +40,16 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet.fortitude.grexie.com";
 
 /**
- * Separately distributed pinned Fortitude v0.5.0 Testnet (Chain 4314, Protocol V8 KoalaBear Shielded-Only)
- * validator roster (`[P1-06]`). Clients MUST verify quorum certificates against a pinned roster
- * and an explicit `expectedChainId` rather than trusting a single RPC provider's self-reported state.
+ * Separately distributed pinned Fortitude v0.6.0 Testnet (Chain 4314, Protocol V10 Multi-Operator BFT
+ * KoalaBear Shielded-Only, 4 validators across multi-AZ, strict 3-of-4 quorum) validator roster (`[P1-06]`).
+ * Clients MUST verify quorum certificates against a pinned roster and an explicit `expectedChainId`
+ * rather than trusting a single RPC provider's self-reported state.
  */
 export const FORTITUDE_TESTNET_ROSTER: readonly string[] = [
   "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",
   "fort12h3t87w2c8rp8e65rcfjdp7c4r422d684wulc9d7ss6r4lwlhy2s7slhwa",
   "fort1h3wsw3jddwd2wu9n8mld4ynr4em46nuux5cj7avarxz3l0tgy7tqx4amkk",
+  "fort13s4qh7843n59ajpxtl86uujcplmw7u2qzfrky7rtqr6dmf7fvzws06kmzd",
 ];
 
 export interface NodeStatus {
@@ -56,15 +58,20 @@ export interface NodeStatus {
   version?: string;
   chain_id: number;
   protocol_version?: number;
+  consensus_mode?: string;
+  quorum_threshold?: number;
   shielded_only?: boolean;
   height: number;
   finalized_height?: number;
+  certificates_complete?: boolean;
   history_complete?: boolean;
   history_synced_floor?: number;
   slot_ms: number;
   mempool_len: number;
   validator: string;
   trusted_validators?: string[];
+  active_validators?: string[];
+  excluded_validators?: string[];
   shielded_verifier?: string;
   state_root: string;
   accounts_root: string;
@@ -107,10 +114,20 @@ export interface FinalityCertificateJson {
   attestations: StateCheckpointJson[];
 }
 
+/** Protocol V10 (`v0.6.0`) multi-operator BFT consensus activation version. */
+export const PROTOCOL_VERSION_V10_BFT = 10;
+
+/** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
+export function strictBftQuorum(n: number): number {
+  if (!Number.isInteger(n) || n <= 0) return 1;
+  return Math.floor((2 * n) / 3) + 1;
+}
+
 const CKPT_DOMAIN = new TextEncoder().encode("fort:ckpt:v2:");
 const RCPT_DOMAIN = new TextEncoder().encode("fort:rcpt:v2:");
 const RCPT_V3_DOMAIN = new TextEncoder().encode("fort:rcpt:v3:");
 const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
+const HDR_V4_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v4:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const teRpc = new TextEncoder();
@@ -369,37 +386,59 @@ export function computeListRoot(hashes: Uint8Array[]): Uint8Array {
   return sha3256(concatBytes(LIST_DOMAIN, ...hashes));
 }
 
-/** Computes canonical `fort:blk:hdr:v3:` SHA3-256 block hash matching `fort-node::BlockHeader::block_hash()`. */
+/**
+ * Computes canonical SHA3-256 block hash matching `fort-node::BlockHeader::block_hash()`:
+ * - Protocol `V1..=V9`: uses `fort:blk:hdr:v3:` byte-for-byte unchanged.
+ * - Protocol `V10+` (`v0.6.0` BFT): uses `fort:blk:hdr:v4:` committing to `round`,
+ *   `parent_qc_hash`, `evidence_root`, and `committee_root` (`[D-HIGH-05]`).
+ */
 export function computeBlockHeaderHash(h: any): Uint8Array {
+  const isV4 =
+    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V10_BFT;
   const upg =
     h.upgrade_signal !== null && h.upgrade_signal !== undefined
       ? concatBytes(new Uint8Array([1]), u32le(h.upgrade_signal))
       : new Uint8Array([0]);
   const pk = toCheckedBytes(h.proposer_pubkey, undefined, "header.proposer_pubkey");
-  return sha3256(
-    concatBytes(
-      HDR_DOMAIN,
-      u64le(h.chain_id),
-      u32le(h.protocol_version),
-      upg,
-      u64le(h.height),
-      u64le(h.timestamp_ms),
-      toCheckedBytes(h.parent_hash, 32, "header.parent_hash"),
-      toCheckedBytes(h.state_root, 32, "header.state_root"),
-      toCheckedBytes(h.accounts_root, 32, "header.accounts_root"),
-      toCheckedBytes(h.note_root, 32, "header.note_root"),
-      toCheckedBytes(h.nullifier_root, 32, "header.nullifier_root"),
-      toCheckedBytes(h.txs_root, 32, "header.txs_root"),
-      toCheckedBytes(h.witness_root, 32, "header.witness_root"),
-      toCheckedBytes(h.receipts_root, 32, "header.receipts_root"),
-      u128le(toSafeUint128(h.base_fee_burned, "header.base_fee_burned")),
-      u128le(toSafeUint128(h.priority_tips, "header.priority_tips")),
-      decodeFortAddress(h.proposer),
-      new Uint8Array([sigAlgTag(h.proposer_sig_alg)]),
-      u32le(pk.length),
-      pk
-    )
-  );
+  const parts: Uint8Array[] = [
+    isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
+    u64le(h.chain_id),
+    u32le(h.protocol_version),
+    upg,
+    u64le(h.height),
+    u64le(h.timestamp_ms),
+    toCheckedBytes(h.parent_hash, 32, "header.parent_hash"),
+    toCheckedBytes(h.state_root, 32, "header.state_root"),
+    toCheckedBytes(h.accounts_root, 32, "header.accounts_root"),
+    toCheckedBytes(h.note_root, 32, "header.note_root"),
+    toCheckedBytes(h.nullifier_root, 32, "header.nullifier_root"),
+    toCheckedBytes(h.txs_root, 32, "header.txs_root"),
+    toCheckedBytes(h.witness_root, 32, "header.witness_root"),
+    toCheckedBytes(h.receipts_root, 32, "header.receipts_root"),
+    u128le(toSafeUint128(h.base_fee_burned, "header.base_fee_burned")),
+    u128le(toSafeUint128(h.priority_tips, "header.priority_tips")),
+    decodeFortAddress(h.proposer),
+    new Uint8Array([sigAlgTag(h.proposer_sig_alg)]),
+    u32le(pk.length),
+    pk,
+  ];
+  if (isV4) {
+    const round = h.round ?? 0;
+    if (!Number.isInteger(round) || round < 0 || round > 0xffffffff) {
+      throw new RangeError("header.round must be a u32 integer");
+    }
+    const optHash = (val: unknown, label: string): Uint8Array =>
+      val !== null && val !== undefined
+        ? concatBytes(new Uint8Array([1]), toCheckedBytes(val, 32, label))
+        : new Uint8Array([0]);
+    parts.push(
+      u32le(round),
+      optHash(h.parent_qc_hash, "header.parent_qc_hash"),
+      optHash(h.evidence_root, "header.evidence_root"),
+      optHash(h.committee_root, "header.committee_root")
+    );
+  }
+  return sha3256(concatBytes(...parts));
 }
 
 export interface ReceiptVerificationResult {
@@ -434,7 +473,7 @@ export async function verifyReceiptDetailed(
 ): Promise<ReceiptVerificationResult> {
   const expectedChainId = opts.expectedChainId ?? DEFAULT_CHAIN_ID;
   const pinnedRoster = opts.pinnedRoster ?? FORTITUDE_TESTNET_ROSTER;
-  const minQuorum = opts.minQuorum ?? 2;
+  const minQuorum = opts.minQuorum;
   const maxHops = opts.maxHops ?? 64;
 
   if (!receipt || !Number.isSafeInteger(receipt.block_height) || receipt.block_height < 0) {
@@ -546,7 +585,7 @@ export async function verifyReceiptAgainstCertificate(
   receipt: TxReceipt,
   cert: FinalityCertificateJson,
   pinnedRoster: readonly string[] = FORTITUDE_TESTNET_ROSTER,
-  minQuorum = 2,
+  minQuorum?: number,
   expectedChainId = DEFAULT_CHAIN_ID,
   expectedTxHashHex?: string
 ): Promise<boolean> {
@@ -579,25 +618,34 @@ export function finalityRejection(
   cert: FinalityCertificateJson,
   expectedChainId: number,
   trustedValidators: readonly string[],
-  minQuorum = 2,
+  minQuorum?: number,
   expectedGenesisHash?: Uint8Array
 ): FinalityRejection | null {
   if (!cert || typeof cert !== "object") return "encoding";
   if (cert.chain_id !== expectedChainId) return "chain";
-  if (!Number.isInteger(minQuorum) || minQuorum <= 0) return "threshold";
+  if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
+  const trustedSet = new Set(trustedValidators);
+  const inferredProto =
+    Array.isArray(cert.attestations) && cert.attestations.length > 0
+      ? cert.attestations[0]?.protocol_version
+      : undefined;
+  const effectiveMinQuorum =
+    minQuorum ??
+    (typeof inferredProto === "number" && inferredProto >= PROTOCOL_VERSION_V10_BFT
+      ? strictBftQuorum(trustedSet.size)
+      : 2);
+  if (!Number.isInteger(effectiveMinQuorum) || effectiveMinQuorum <= 0) return "threshold";
   if (
     expectedGenesisHash !== undefined &&
     (!(expectedGenesisHash instanceof Uint8Array) || expectedGenesisHash.length !== 32)
   ) {
     return "encoding";
   }
-  if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
-  const trustedSet = new Set(trustedValidators);
-  if (trustedSet.size < minQuorum) return "threshold";
+  if (trustedSet.size < effectiveMinQuorum) return "threshold";
   if (
     (expectedChainId === 4080 || expectedChainId === DEFAULT_CHAIN_ID) &&
     FORTITUDE_TESTNET_ROSTER.every((v) => trustedSet.has(v)) &&
-    minQuorum < 2
+    effectiveMinQuorum < 2
   ) {
     return "threshold";
   }
@@ -718,7 +766,7 @@ export function finalityRejection(
     }
     distinct.add(att.validator);
   }
-  return distinct.size >= minQuorum ? null : "insufficient_distinct_votes";
+  return distinct.size >= effectiveMinQuorum ? null : "insufficient_distinct_votes";
 }
 
 /**
@@ -727,12 +775,14 @@ export function finalityRejection(
  * enforces unified `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`, consistent
  * `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
  * and ML-DSA-65 signatures over `fort:ckpt:v2:` for `>= minQuorum` distinct agreeing signers.
+ * When `minQuorum` is omitted, defaults to `strictBftQuorum(trustedValidators.length)` for
+ * Protocol `V10+` BFT certificates and `2` for legacy `V1..=V9` certificates.
  */
 export function verifyFinalityCertificate(
   cert: FinalityCertificateJson,
   expectedChainId: number,
   trustedValidators: readonly string[],
-  minQuorum = 2,
+  minQuorum?: number,
   expectedGenesisHash?: Uint8Array
 ): boolean {
   return finalityRejection(cert, expectedChainId, trustedValidators, minQuorum, expectedGenesisHash) === null;
