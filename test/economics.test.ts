@@ -38,8 +38,10 @@ test("FIP-100 changing the display price cannot affect a quote", () => {
 });
 
 test("FIP-100 rejects wrong network, invalid resources, overflow and over-budget totals", () => {
-  for (const f of [{ chainId: 4080 }, { chainId: 4314 }, { tip: -1n }, { tip: req.maxTotal }, { maxTotal: 2 }])
+  for (const f of [{ chainId: 4080 }, { tip: -1n }, { tip: req.maxTotal }, { maxTotal: 2 }])
     assert.throws(() => get(payment, f));
+  assert.equal(get(payment, { chainId: 4314 }).active, true);
+  assert.equal(get(payment, { chainId: 4134 }).active, false);
   for (const n of [0n, 65537n, 524289n]) assert.throws(() => get({ kind: "deploy", codeBytes: n }));
   for (const n of [0n, 10000001n]) assert.throws(() => get({ kind: "call", fuelLimit: n }));
 });

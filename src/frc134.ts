@@ -66,11 +66,11 @@ export type Frc134TimeoutPolicy =
 /** `FRC-134` §3.3 canonical `FIP-4` 4-byte SHA3-256 selectors for `IFRC134Settlement`. */
 export const FRC134_SELECTORS = Object.freeze({
   registerKey: fip4Selector("registerKey(bytes)"),
-  createVault: fip4Selector("createVault(bytes32,bytes32,bytes32,uint64,uint128)"),
+  createVault: fip4Selector("createVault(bytes32,bytes32,bytes32,u64,uint128)"),
   depositVault: fip4Selector("depositVault(bytes32)"),
   requestWithdraw: fip4Selector("requestWithdraw(bytes32)"),
-  openBucket: fip4Selector("openBucket(bytes32,bytes32,bytes32,uint128,uint64,uint64)"),
-  registerClaim: fip4Selector("registerClaim(bytes32,uint64,uint64,uint128,uint64,bytes)"),
+  openBucket: fip4Selector("openBucket(bytes32,bytes32,bytes32,uint128,u64,u64)"),
+  registerClaim: fip4Selector("registerClaim(bytes32,u64,u64,uint128,u64,bytes)"),
   vetoTicket: fip4Selector("vetoTicket(bytes32,bytes,bytes,bytes32,bytes32)"),
   reclaimExpired: fip4Selector("reclaimExpired(bytes32,bytes)"),
 });

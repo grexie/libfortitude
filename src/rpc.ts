@@ -1400,7 +1400,7 @@ export class FortitudeRpcClient {
     effective_state?: string;
     height: number;
   }> {
-    const clean = bucketIdHex.startsWith("0x") ? bucketIdHex.slice(2) : bucketIdHex;
+    const clean = FortitudeRpcClient.validateHexPathParam(bucketIdHex, "bucketIdHex");
     return this.get(
       `/custody/${encodeURIComponent(contractAddress)}/bucket/${encodeURIComponent(clean)}`
     );

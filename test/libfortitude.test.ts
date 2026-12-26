@@ -362,32 +362,27 @@ test("v0.5.0 P1/06: explicit expectedChainId (4314), txHash matching, and out_of
   assert.equal(wrongHash.status, "tx_hash_mismatch");
 });
 
-test("[A14] draft mainnet treasury roles map to distinct complete shielded recipients", () => {
+test("[A14] mainnet treasury roles map to distinct canonical KoalaBear forts2: recipients", () => {
   const expected: Record<MainnetTreasury, string> = {
-    grexie_treasury: "fort196v4fpv0k39ghydkq6snxhvu8tnwsqr43zufke2a6afrh5s3kn4s43ahq2",
-    ecosystem_grants: "fort1sn4sgsrlzsxfd54af7awhwvtul7gluytlsmwftvf8x3nrtspqukqr5rxtm",
-    community_adoption: "fort187q7r4sdyg60qe9d37g0y80z660lalzpsuxdmktxwmp2fxq8swdq787nsk",
-    security_research: "fort1jkv9c2858c959m3rmf9gplsqdywuv062sd32hrjjp974cd9m8uds3xlds9",
+    grexie_treasury: "fort1g4cksmed4xdl9hlzegpa7c5ns6lwq2cw7qtqe8mcdxytlg8r5nystpsduq",
+    ecosystem_grants: "fort1n3m39th689j2hwpzl7glwh7f9p89qlddd8wd9dtxgg7j3txzamksscxgv5",
+    community_adoption: "fort10jjjvpducauh95kc4aqyugddu7w9qssth5ux2792hyg7jysjg48s9qlpjf",
+    security_research: "fort1ezyzeqc4ss3ajwn7aahqazqypvw3dekv6j2nlk2rq9pmkgvwf5xsn7sxkj",
   };
   const spends = new Set<string>();
   const views = new Set<string>();
   for (const role of Object.keys(expected) as MainnetTreasury[]) {
     const recipient = mainnetTreasuryRecipient(role);
     assert.equal(recipient.display_id, expected[role]);
-    // [LIB-C03] Legacy Goldilocks FIP-101 pins MUST fail closed under default KoalaBear validation!
-    assert.throws(() => validateKoalaTreasuryRecipient(role), /KoalaBear/);
-    assert.throws(() => encodeShieldedAddress(recipient), /KoalaBear/);
-    const text = encodeShieldedAddress(recipient, { allowLegacyGoldilocks: true });
-    assert.match(text, /^forts1:[A-Za-z0-9_-]{1622}$/);
-    assert.throws(() => decodeShieldedAddress(text), /KoalaBear/);
-    assert.deepEqual(decodeShieldedAddress(text, { allowLegacyGoldilocks: true }), recipient);
+    // Canonical KoalaBear FIP-101 pins MUST pass strict KoalaBear validation & forts2: round-trip!
+    assert.deepEqual(validateKoalaTreasuryRecipient(role), recipient);
+    const text = encodeShieldedAddressV2(recipient);
+    assert.match(text, /^forts2:[A-Za-z0-9_-]{1627}$/);
+    assert.deepEqual(decodeShieldedAddress(text), recipient);
     spends.add(bytesToHex(Uint8Array.from(recipient.spend_pk)));
     views.add(bytesToHex(Uint8Array.from(recipient.viewing_ek)));
     recipient.spend_pk.fill(0);
-    assert.equal(
-      encodeShieldedAddress(mainnetTreasuryRecipient(role), { allowLegacyGoldilocks: true }),
-      text
-    );
+    assert.equal(encodeShieldedAddressV2(mainnetTreasuryRecipient(role)), text);
   }
   assert.equal(spends.size, 4);
   assert.equal(views.size, 4);
@@ -399,34 +394,33 @@ test("[A14] draft mainnet treasury roles map to distinct complete shielded recip
 test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & decodeShieldedAddress + V5 wallet release check", async () => {
   await initFortZk();
 
-  const legacyOpts = { allowLegacyGoldilocks: true };
-  const GREXIE_TREASURY = encodeShieldedAddress(mainnetTreasuryRecipient("grexie_treasury"), legacyOpts);
-  const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY, legacyOpts);
-  assert.equal(encodeShieldedAddress(decodedTreasury, legacyOpts), GREXIE_TREASURY);
-  assert.deepEqual(decodeShieldedAddress(JSON.stringify(decodedTreasury), legacyOpts), decodedTreasury);
+  const GREXIE_TREASURY = encodeShieldedAddressV2(mainnetTreasuryRecipient("grexie_treasury"));
+  const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY);
+  assert.equal(encodeShieldedAddressV2(decodedTreasury), GREXIE_TREASURY);
+  assert.deepEqual(decodeShieldedAddress(JSON.stringify(decodedTreasury)), decodedTreasury);
   const keys = {spend_pk: decodedTreasury.spend_pk, viewing_ek: decodedTreasury.viewing_ek};
-  assert.deepEqual(decodeShieldedAddress(JSON.stringify(keys), legacyOpts), decodedTreasury);
+  assert.deepEqual(decodeShieldedAddress(JSON.stringify(keys)), decodedTreasury);
   // @ts-expect-error Untyped callers must provide the display ID when encoding.
-  assert.throws(() => encodeShieldedAddress(keys, legacyOpts), /display ID/);
+  assert.throws(() => encodeShieldedAddress(keys), /display ID/);
   const wrong = {...decodedTreasury, display_id: "fort1wrong"};
-  assert.throws(() => decodeShieldedAddress(JSON.stringify(wrong), legacyOpts), /display ID/);
-  assert.throws(() => encodeShieldedAddress(wrong, legacyOpts), /display ID/);
-  assert.throws(() => decodeShieldedAddress(GREXIE_TREASURY + "==", legacyOpts));
+  assert.throws(() => decodeShieldedAddress(JSON.stringify(wrong)), /display ID/);
+  assert.throws(() => encodeShieldedAddress(wrong), /display ID/);
+  assert.throws(() => decodeShieldedAddress(GREXIE_TREASURY + "=="));
   for (const first of [-1, 256, true, "0", 0.5, null]) {
     const spend_pk = [first, ...decodedTreasury.spend_pk.slice(1)];
     assert.throws(() =>
-      decodeShieldedAddress(JSON.stringify({spend_pk, viewing_ek: decodedTreasury.viewing_ek}), legacyOpts)
+      decodeShieldedAddress(JSON.stringify({spend_pk, viewing_ek: decodedTreasury.viewing_ek}))
     );
   }
-  assert.throws(() => encodeShieldedAddress({...decodedTreasury, viewing_ek: Array(1184).fill(255)}, legacyOpts));
-  assert.throws(() => encodeShieldedAddress({...decodedTreasury, spend_pk: Array(32).fill(255)}, legacyOpts));
+  assert.throws(() => encodeShieldedAddress({...decodedTreasury, viewing_ek: Array(1184).fill(255)}));
+  assert.throws(() => encodeShieldedAddress({...decodedTreasury, spend_pk: Array(32).fill(255)}));
   assert.equal(
     decodedTreasury.display_id,
-    "fort196v4fpv0k39ghydkq6snxhvu8tnwsqr43zufke2a6afrh5s3kn4s43ahq2"
+    "fort1g4cksmed4xdl9hlzegpa7c5ns6lwq2cw7qtqe8mcdxytlg8r5nystpsduq"
   );
   assert.equal(
     bytesToHex(new Uint8Array(decodedTreasury.spend_pk)),
-    "595e028a024eea7228201f0e1cb7b47d42581feabbfc228735847ac518364136"
+    "7e147357b39ba3571e1a360301d0f621c554d0605d5bc375a9de904c49d71b0d"
   );
 
   // WebAuthnPrfWallet.shieldedPaymentAddress MUST derive canonical KoalaBear keys matching decodeShieldedAddress & Rust!
@@ -1864,8 +1858,10 @@ test("[v0.5.1 LIB-C03 + LIB-M02 + LIB-L01] forts2: checksum, hexToBytes/u32le/u6
   assert.throws(() => WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(1), -1), /accountIndex/);
   assert.throws(() => WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(1), 0x1_0000_0000), /accountIndex/);
 
-  // sealShieldedNote rejects legacy non-KoalaBear spend_pk, negative amount, non-native asset_id, and memo > 64B
-  assert.throws(() => sealShieldedNote(mainnetTreasuryRecipient("grexie_treasury"), 10n), /KoalaBear/);
+  // sealShieldedNote rejects non-KoalaBear spend_pk, negative amount, non-native asset_id, and memo > 64B
+  const badKoalaRecipient = { ...pay, spend_pk: Array(32).fill(0xff) };
+  assert.throws(() => sealShieldedNote(badKoalaRecipient, 10n), /KoalaBear/);
+  assert.throws(() => validateKoalaTreasuryRecipient(badKoalaRecipient), /KoalaBear/);
   assert.throws(() => sealShieldedNote(pay, -1n), /non-negative/);
   assert.throws(() => sealShieldedNote(pay, 10n, new Uint8Array(32).fill(1)), /native FORT/);
   assert.throws(() => sealShieldedNote(pay, 10n, new Uint8Array(32), new Uint8Array(65)), /64-byte/);

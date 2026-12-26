@@ -11,6 +11,8 @@
       "types": "./dist/src/index.d.ts",
       "import": "./dist/src/index.js"
     },
+    "./browser": "./dist/libfortitude.browser.js",
+    "./wasm/*": "./wasm/*",
     "./circuits/*": "./dist/src/circuits/*",
     "./contracts/*": "./contracts/*"
   },

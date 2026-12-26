@@ -1,4 +1,4 @@
-// FIP-100 fixed-fort-v1. Inactive preview. No oracle, exchange rate or network call.
+// FIP-100 fixed-fort-v1 (Active on Protocol V11+ Chain 4314 Testnet and Chain 4134 Mainnet).
 const U128 = (1n << 128n) - 1n;
 function uint(n: bigint, max = U128, min = 0n): bigint {
   if (typeof n !== "bigint" || n < min || n > max) throw new RangeError("invalid amount or overflow");
@@ -14,7 +14,10 @@ export const FIXED_FORT_FEES = Object.freeze({
   deploy: 250_000_000_000n,
   perByte: 1_000_000n,
   maxCodeBytes: 65_536n,
+  proverFeePerWeight: 10_000_000_000n,
 });
+
+export const PROVER_FEE_PER_WEIGHT = FIXED_FORT_FEES.proverFeePerWeight;
 
 export type ResourceOperation =
   | { kind: "transfer" }
@@ -49,10 +52,18 @@ export function quoteResourceFee(request: {
   tip: bigint;
   maxTotal: bigint;
 }) {
-  if (request.chainId !== 4134) throw new Error("draft targets chain 4134");
+  if (request.chainId !== 4134 && request.chainId !== 4314) {
+    throw new Error("fixed-fort-v1 targets chain 4314 (testnet) or 4134 (mainnet)");
+  }
   const s = FIXED_FORT_FEES;
   const base = fixedResourceBaseFee(request.operation);
   const total = uint(base + uint(request.tip));
   if (total > uint(request.maxTotal)) throw new Error("fee exceeds user maximum");
-  return { active: false as const, model: s.model, base, tip: request.tip, total };
+  return {
+    active: request.chainId === 4314,
+    model: s.model,
+    base,
+    tip: request.tip,
+    total,
+  };
 }

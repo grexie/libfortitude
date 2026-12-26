@@ -1,37 +1,32 @@
 import { bytesToHex, sha3256 } from "./crypto.js";
 import {
   decodeShieldedAddress,
-  encodeShieldedAddress,
+  encodeShieldedAddressV2,
   isCanonicalKoalaSpendPk,
 } from "./shielded.js";
 import type { ShieldedPaymentAddress } from "./webauthn-prf.js";
 import manifest from "./FIP-101-treasuries.json" with { type: "json" };
 
 /**
- * Status of `FIP-101-treasuries.json` pins (`[LIB-C03]`):
- * The draft manifest currently stores legacy Goldilocks `spend_pk` digests from the pre-V8
- * custody ceremony and is pending Protocol V8 KoalaBear custody re-derivation before mainnet
- * genesis activation. Use `validateKoalaTreasuryRecipient()` to fail closed on any non-KoalaBear
- * recipient before sealing or minting Protocol V8 shielded notes.
+ * Status of `FIP-101-treasuries.json` pins:
+ * All four mainnet treasury recipients are canonical Protocol V8+ KoalaBear + Poseidon2-16
+ * checksummed `forts2:` addresses generated and verified during the Grexie Vault custody ceremony.
  */
-export const FIP101_TREASURY_KEY_FORMAT =
-  "legacy-goldilocks-pending-koalabear-rederivation" as const;
+export const FIP101_TREASURY_KEY_FORMAT = "koalabear-forts2-v1" as const;
 
-// Legacy Goldilocks draft pins (pending KoalaBear custody re-derivation).
-// Check the public manifest against independent pins, including equal-cap pools.
+// Canonical KoalaBear forts2: mainnet treasury pins (matches fort-state/src/treasury.rs & specs/FIP-101-treasuries.json).
 const pins = {
-  grexie_treasury: [10_000_000, "715998e8ebe624aaecad8b9b139284ec7d588246fc2d8f9ec6261ff68f550f52"],
-  ecosystem_grants: [15_000_000, "acad103abde6a10e6875d808b9e59f701e2e0306d0ccfbd3ad4d544363fd36ac"],
-  community_adoption: [10_000_000, "0a8012098db56f39ce362f207a81aaa5fb6315c4c098b386b8d994073c88fbdf"],
-  security_research: [5_000_000, "ea1fa26f0ccddecad2f9795cc7269459e11ad412e96f85c31d2f9c60e5b94647"],
+  grexie_treasury: [10_000_000, "fa6ac04af6b0615190926da2f476bcbbca01f23ff48c102518f0e58c3f1cd16b"],
+  ecosystem_grants: [15_000_000, "0c48a1a1192295a5c9897cc01418d31d7eb572e889ba2bfddb9291f850cf3abd"],
+  community_adoption: [10_000_000, "0cf276457395f9dde3a7df98efba7f473d393709bf481506aa3e1645dd516c50"],
+  security_research: [5_000_000, "af11ae43bb0e5bbb4c0f785aa25f7b57e803c1ae3d119eb9b4f4623d6ffe3864"],
 } as const satisfies Record<keyof typeof manifest, readonly [number, string]>;
 
 export type MainnetTreasury = keyof typeof pins;
 
 /**
- * FIP-101 draft mainnet recipient (currently pinned to legacy Goldilocks custody keys pending
- * Protocol V8 KoalaBear re-derivation). This does not authorize a release or select a network.
- * Call `validateKoalaTreasuryRecipient()` before using any treasury recipient for V8 shielded notes.
+ * FIP-101 mainnet treasury recipient (canonical KoalaBear `forts2:` address verified against
+ * independent pins). This does not authorize a release or select a network.
  */
 export function mainnetTreasuryRecipient(role: MainnetTreasury): ShieldedPaymentAddress {
   if (typeof role !== "string" || !Object.hasOwn(pins, role)) {
@@ -46,9 +41,9 @@ export function mainnetTreasuryRecipient(role: MainnetTreasury): ShieldedPayment
   ) {
     throw new Error("wrong FIP-101 recipient or cap");
   }
-  const recipient = decodeShieldedAddress(record.address, { allowLegacyGoldilocks: true });
+  const recipient = decodeShieldedAddress(record.address);
   if (
-    encodeShieldedAddress(recipient, { allowLegacyGoldilocks: true }) !== record.address ||
+    encodeShieldedAddressV2(recipient) !== record.address ||
     recipient.display_id !== record.display_id ||
     bytesToHex(Uint8Array.from(recipient.spend_pk)) !== record.spend_pk
   ) {

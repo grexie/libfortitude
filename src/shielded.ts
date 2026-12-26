@@ -1442,19 +1442,25 @@ export function buildShieldedCloneDeployTx(params: {
       : typeof params.deploySalt === "string"
         ? hexToBytes(params.deploySalt.trim())
         : params.deploySalt.slice();
+  if (deploySalt.length !== 32) {
+    throw new Error(`deploySalt must be 32 bytes (got ${deploySalt.length})`);
+  }
   const zeroContract = new Uint8Array(32);
   const tagSalt =
     params.callerTagSalt === undefined
-      ? zeroContract
+      ? randomBytes32()
       : typeof params.callerTagSalt === "string"
         ? hexToBytes(params.callerTagSalt.trim())
         : params.callerTagSalt.slice();
+  if (tagSalt.length !== 32) {
+    throw new Error(`callerTagSalt must be 32 bytes (got ${tagSalt.length})`);
+  }
   const deployCallerTag = zkCallerTag(params.wallet.spendKey, zeroContract, tagSalt);
   const contractAddress = deriveContractAddress(deployCallerTag, deploySalt, codeHash);
   const creatorTag =
     params.creatorOnlyInit === false
       ? new Uint8Array(32)
-      : zkCallerTag(params.wallet.spendKey, decodeFortAddress(contractAddress), zeroContract);
+      : zkCallerTag(params.wallet.spendKey, decodeFortAddress(contractAddress), null);
   const payload = encodeFortClonePayload(params.sourceContractAddress, creatorTag);
   const tx = buildShieldedDeployTx({
     wallet: params.wallet,
