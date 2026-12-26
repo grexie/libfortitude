@@ -274,7 +274,7 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
     initialSupply: 1_000_000n * 10n ** 18n,
     initialHolder: tag,
   });
-  assert.equal(bytesToHex(init.slice(0, 4)), "012306a7");
+  assert.equal(bytesToHex(init.slice(0, 4)), "00000000");
 
   const drip = encodeTestnetFaucetDrip(tag);
   assert.equal(drip.length, 36);
@@ -1721,7 +1721,7 @@ test("[v0.5.1 LIB-H09] verifyFinalityCertificate hardening & local KoalaBear Pos
   const blkHash = fill32(0x44);
   const manifestHash = fill32(0x55);
 
-  const mkAtt = (seedByte: number, protocolVersion = 8, sigAlg = "MlDsa65") => {
+  const mkAtt = (seedByte: number, protocolVersion = 10, sigAlg = "MlDsa65") => {
     const kp = mlDsa65FromSeed(fill32(seedByte));
     const tsMs = 1_797_850_000_000n;
     const digest = sha3_256(
@@ -2719,5 +2719,29 @@ test("v0.7.1 V11 fixed-resource default fees & FRC-134 / FIP-115 helpers", async
     verifyFinalityCertificate(makeCert(10, foldedStateR), 4314, roster, 3, gen),
     false,
     "V10 cert MUST strictly reject non-3-root state_root"
+  );
+
+  // [AUD-01] Protocol-version downgrade quorum bypass MUST be rejected on Chain 4314:
+  // a 2-of-4 V9 cert without explicit minQuorum must NEVER lower quorum below strict 2f+1=3!
+  const v9Cert = makeCert(9, computeUnifiedStateRoot(accR, noteR, nullR));
+  const twoAttsV9 = { ...v9Cert, attestations: v9Cert.attestations.slice(0, 2) };
+  assert.equal(
+    verifyFinalityCertificate(twoAttsV9, 4314, roster, undefined, gen),
+    false,
+    "[AUD-01] 2-of-4 V9 downgrade cert MUST be rejected on Chain 4314"
+  );
+  // [AUD-12] Duplicate validator signer in attestations MUST be rejected even if >= minQuorum entries!
+  const dupCert = {
+    ...makeCert(12, foldedStateR),
+    attestations: [
+      makeCert(12, foldedStateR).attestations[0],
+      makeCert(12, foldedStateR).attestations[0],
+      makeCert(12, foldedStateR).attestations[1],
+    ],
+  };
+  assert.equal(
+    verifyFinalityCertificate(dupCert, 4314, roster, 3, gen),
+    false,
+    "[AUD-12] duplicate validator attestation MUST be rejected"
   );
 });

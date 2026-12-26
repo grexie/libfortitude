@@ -78,6 +78,8 @@ export function validateKoalaTreasuryRecipient(
 }
 
 export const VESTING_TERM_MS = 315_360_000_000n;
+/** `FIP-101` minimum non-final release floor (10^12 base units = 0.000001 FORT, `[AUD-18]`). */
+export const MIN_RELEASE_DUST = 1_000_000_000_000n;
 const MAX_U64 = (1n << 64n) - 1n;
 
 /** FIP-101 cumulative entitlement and claimable amount, in 18-decimal base units. */
@@ -110,7 +112,9 @@ export function treasuryVesting(
   if (typeof released !== "bigint" || released < 0n || released > vested) {
     throw new Error("invalid release counter");
   }
-  return { cap, vested, claimable: vested - released, locked: cap - vested };
+  const claimable = vested - released;
+  const releasable = claimable > 0n && (vested === cap || claimable >= MIN_RELEASE_DUST);
+  return { cap, vested, claimable, locked: cap - vested, releasable };
 }
 
 export const GREXIE_PRIVATE_SALE_CAP = 400_000n * 10n ** 18n;

@@ -672,7 +672,10 @@ export type FinalityRejection =
   | "roster"
   | "identity"
   | "signature"
+  | "duplicate_signer"
   | "insufficient_distinct_votes";
+
+const MAX_FINALITY_ATTESTATIONS = 256;
 
 /**
  * Returns a bounded diagnostic reason if a `FinalityCertificate` is rejected, or `null` when
@@ -689,15 +692,9 @@ export function finalityRejection(
   if (cert.chain_id !== expectedChainId) return "chain";
   if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
   const trustedSet = new Set(trustedValidators);
-  const inferredProto =
-    Array.isArray(cert.attestations) && cert.attestations.length > 0
-      ? cert.attestations[0]?.protocol_version
-      : undefined;
-  const effectiveMinQuorum =
-    minQuorum ??
-    (typeof inferredProto === "number" && inferredProto >= PROTOCOL_VERSION_V10_BFT
-      ? strictBftQuorum(trustedSet.size)
-      : 2);
+  // `[AUD-01]` NEVER derive `effectiveMinQuorum` from untrusted `cert.attestations[0]?.protocol_version`!
+  // Default unconditionally to strict BFT quorum `floor(2N/3) + 1` (historical Chain 4080 callers pass `minQuorum: 2`).
+  const effectiveMinQuorum = minQuorum ?? strictBftQuorum(trustedSet.size);
   if (!Number.isInteger(effectiveMinQuorum) || effectiveMinQuorum <= 0) return "threshold";
   if (
     expectedGenesisHash !== undefined &&
@@ -707,9 +704,9 @@ export function finalityRejection(
   }
   if (trustedSet.size < effectiveMinQuorum) return "threshold";
   if (
-    (expectedChainId === 4080 || expectedChainId === DEFAULT_CHAIN_ID) &&
+    (expectedChainId === DEFAULT_CHAIN_ID || expectedChainId === 4134) &&
     FORTITUDE_TESTNET_ROSTER.every((v) => trustedSet.has(v)) &&
-    effectiveMinQuorum < 2
+    effectiveMinQuorum < strictBftQuorum(trustedSet.size)
   ) {
     return "threshold";
   }
@@ -717,7 +714,8 @@ export function finalityRejection(
     !cert.roots ||
     !Number.isSafeInteger(cert.height) ||
     cert.height < 0 ||
-    !Array.isArray(cert.attestations)
+    !Array.isArray(cert.attestations) ||
+    cert.attestations.length > MAX_FINALITY_ATTESTATIONS
   ) {
     return "encoding";
   }
@@ -822,7 +820,16 @@ export function finalityRejection(
     } else if (att.protocol_version !== expectedProtocolVersion) {
       return "statement";
     }
+    // `[AUD-01]` Prevent V10+ BFT chain (4314 / 4134) downgrade to pre-V10 protocol versions.
+    if (
+      (expectedChainId === DEFAULT_CHAIN_ID || expectedChainId === 4134) &&
+      att.protocol_version < PROTOCOL_VERSION_V10_BFT
+    ) {
+      return "statement";
+    }
     if (!trustedSet.has(att.validator)) return "roster";
+    // `[AUD-12]` Reject duplicate signers explicitly (matching Rust `sync.rs:230-235`).
+    if (distinct.has(att.validator)) return "duplicate_signer";
     try {
       if (deriveFortAddress(pk) !== att.validator) return "identity";
       const digest = sha3256(

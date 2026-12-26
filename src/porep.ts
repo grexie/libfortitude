@@ -361,16 +361,21 @@ export class Fip106SectorRegistry {
       return { ok: false, reason: "invalid ML-DSA-65 prove-commit signature" };
     }
 
-    entry.status = "Active";
+    // `[AUD-14]` Re-check predecessor is still Active at activation time (FIP-106 §4.2)!
     if (!isZero32(entry.rec.replacesPcId)) {
       const predHex = bytesToHex(entry.rec.replacesPcId);
       const pred = this.precommits.get(predHex);
-      if (pred && pred.status === "Active") {
-        pred.status = "Retired";
-        this.activeLineages.delete(predHex);
+      if (!pred || pred.status !== "Active") {
+        return {
+          ok: false,
+          reason: "replacement cancelled: predecessor sector is no longer Active",
+        };
       }
+      pred.status = "Retired";
+      this.activeLineages.delete(predHex);
       this.pendingReplacements.delete(predHex);
     }
+    entry.status = "Active";
     this.activeLineages.add(pcHex);
     return { ok: true, creditedLineages: this.activeLineages.size };
   }

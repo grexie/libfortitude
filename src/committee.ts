@@ -388,10 +388,11 @@ export class Fip109LightClient {
     if (!eqBytes(msg.prevRoot, this.active.root)) {
       return { ok: false, reason: "prevRoot mismatch; active committee unchanged" };
     }
-    if (!next || next.epoch <= this.active.epoch) {
+    // `[AUD-07]` Enforce strictly sequential epoch handovers (`next.epoch === active.epoch + 1n`).
+    if (!next || next.epoch !== this.active.epoch + 1n) {
       return {
         ok: false,
-        reason: `next epoch ${next?.epoch} must exceed active epoch ${this.active.epoch}; active committee unchanged`,
+        reason: `next epoch ${next?.epoch} must equal active epoch + 1 (${this.active.epoch + 1n}); active committee unchanged`,
       };
     }
     const snapErr = validateCommitteeSnapshot(next);

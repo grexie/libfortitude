@@ -358,6 +358,12 @@ export function verifyCertifiedArchiveRange(
   if (!eqBytes(manifest.genesisHash, expectedGenesisHash)) {
     return { ok: false, reason: "manifest genesis_hash mismatch" };
   }
+  if (manifest.startHeight > manifest.endHeight) {
+    return {
+      ok: false,
+      reason: `manifest startHeight ${manifest.startHeight} exceeds endHeight ${manifest.endHeight}`,
+    };
+  }
   if (manifest.k <= 0 || manifest.k > manifest.n || manifest.n > 10) {
     return { ok: false, reason: `invalid erasure parameters k=${manifest.k}, n=${manifest.n}` };
   }
@@ -608,6 +614,12 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   }
   if (!eqBytes(manifest.genesisHash, expectedGenesisHash)) {
     return { ok: false, reason: "manifest genesis_hash mismatch" };
+  }
+  if (manifest.startHeight > manifest.endHeight) {
+    return {
+      ok: false,
+      reason: `manifest startHeight ${manifest.startHeight} exceeds endHeight ${manifest.endHeight}`,
+    };
   }
   if (manifest.k <= 0 || manifest.k > manifest.n || manifest.n > 10) {
     return { ok: false, reason: `invalid erasure parameters k=${manifest.k}, n=${manifest.n}` };

@@ -2,7 +2,8 @@
  * Fortitude (FORT) v0.5.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
  *
  * Loads the compiled Rust `fort_zk.wasm` (Plonky3 KoalaBear `p = 2^31 - 2^24 + 1` + Poseidon2-16
- * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts, 120-bit post-quantum security,
+ * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts; 122-bit classical /
+ * 113-bit Grover-adjusted conjectured / 70-bit classical / 61-bit Grover-adjusted Johnson bound,
  * zero trusted setup, recursive Proof Network aggregation ready) and provides:
  *   - Client-side ML-KEM-768 note encryption, trial decryption, and scanning
  *   - Shareable `forts1:...` unlinkable Shielded Payment Addresses
@@ -1238,6 +1239,12 @@ export function buildShieldedContractCallTx(params: {
   if (attachedValue < 0n) {
     throw new Error("Shielded contract call attachedValue must be non-negative");
   }
+  // `[AUD-03]` Fail closed if `attachedValue > 0n` without matching `disclosedValue` (prevents silent FORT burn!).
+  if (attachedValue > 0n && disclosedValue !== attachedValue) {
+    throw new Error(
+      "attachedValue > 0 requires disclosedValue === attachedValue under FIP-115 Mode A (prevents silent FORT burn)"
+    );
+  }
   if (disclosedValue !== null && disclosedValue !== attachedValue) {
     throw new Error("disclosedValue must equal attachedValue when specified");
   }
@@ -1521,10 +1528,26 @@ export function buildShieldedDeployTx(params: {
   if (deploySalt.length !== 32) {
     throw new Error(`deploySalt must be 32 bytes (got ${deploySalt.length})`);
   }
+  // `[AUD-15]` Mirror Rust `scheduler.rs`: strip the 40-byte `FORTDEP1` creator-init envelope
+  // when computing `fixedResourceBaseFee` so 65,497..=65,536-byte contracts succeed!
+  const isFortDep1 =
+    bytecode.length > 40 &&
+    bytecode[0] === 0x46 &&
+    bytecode[1] === 0x4f &&
+    bytecode[2] === 0x52 &&
+    bytecode[3] === 0x54 &&
+    bytecode[4] === 0x44 &&
+    bytecode[5] === 0x45 &&
+    bytecode[6] === 0x50 &&
+    bytecode[7] === 0x31;
+  const effectiveCodeBytes =
+    isFortDep1 && bytecode.length > 65_536 && bytecode.length <= 65_576
+      ? BigInt(bytecode.length - 40)
+      : BigInt(bytecode.length);
   const gasLimit = params.gasLimit ?? Math.max(1_000_000, 350_000 + bytecode.length * 20);
   const gasPrice = params.gasPrice ?? 1_000_000n;
   const fee =
-    params.fee ?? fixedResourceBaseFee({ kind: "deploy", codeBytes: BigInt(bytecode.length) });
+    params.fee ?? fixedResourceBaseFee({ kind: "deploy", codeBytes: effectiveCodeBytes });
   const readSet = params.readSet ?? [];
   const writeSet = params.writeSet ?? [];
   if (fee < 0n) throw new Error("Shielded deploy fee must be non-negative");
