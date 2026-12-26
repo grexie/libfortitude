@@ -392,8 +392,9 @@ export function computeListRoot(hashes: Uint8Array[]): Uint8Array {
 }
 
 /**
- * Computes canonical `FIP-104` `supply_root = SHA3-256("fort:supply:v1:" || 12 x u128_le)`
- * matching `fort-node::economics::SupplySnapshot::supply_root()`.
+ * Computes canonical `FIP-104` `supply_root = SHA3-256("fort:supply:v1:" || 14 x u128_le)`
+ * matching `fort-node::economics::SupplySnapshot::supply_root()` (including `FIP-115`
+ * `total_contract_burned` and `total_contract_custody`).
  */
 export function computeSupplyRoot(snap: Record<string, string | number | bigint>): Uint8Array {
   const fields = [
@@ -405,6 +406,8 @@ export function computeSupplyRoot(snap: Record<string, string | number | bigint>
     "grexie_treasury_emitted",
     "security_research_emitted",
     "total_base_fee_burned",
+    "total_contract_burned",
+    "total_contract_custody",
     "total_priority_tips_paid",
     "legacy_v5_frozen_public_tips",
     "total_emitted",
@@ -413,7 +416,7 @@ export function computeSupplyRoot(snap: Record<string, string | number | bigint>
   return sha3256(
     concatBytes(
       SUPPLY_DOMAIN,
-      ...fields.map((k) => u128le(toSafeUint128(snap[k], `supply.${k}`)))
+      ...fields.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`)))
     )
   );
 }
