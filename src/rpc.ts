@@ -37,7 +37,8 @@ import {
 } from "./frc20.js";
 import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
-export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet.fortitude.grexie.com";
+export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet-maranaia.fortitude.grexie.com";
+export const DEFAULT_MAINNET_RPC_URL = "https://rpc.mainnet.fortitude.grexie.com";
 
 /**
  * Separately distributed pinned Fortitude v0.6.0 Testnet (Chain 4314, Protocol V10 Multi-Operator BFT
@@ -127,6 +128,9 @@ export const PROTOCOL_VERSION_V11_GENESIS_ECON = 11;
 /** Protocol V12 (`v0.7.1`) creator/copier-only `0x00000000` init & contract code-copying activation version. */
 export const PROTOCOL_VERSION_V12_CLONE_INIT = 12;
 
+/** Protocol V13 (`v0.8.0`) Feature Freeze (`FIP-114` L3, `FIP-115` Mode B, Proof Network, PoS, Archive, Weighted BFT). */
+export const PROTOCOL_VERSION_V13_080 = 13;
+
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
   if (!Number.isInteger(n) || n <= 0) return 1;
@@ -139,10 +143,12 @@ const RCPT_V3_DOMAIN = new TextEncoder().encode("fort:rcpt:v3:");
 const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
 const HDR_V4_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v4:");
 const HDR_V5_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v5:");
+const HDR_V6_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v6:");
 const SUPPLY_DOMAIN = new TextEncoder().encode("fort:supply:v1:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const CUSTODY_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v2:custody:");
+const CUSTODY_NOTES_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v3:custody-notes:");
 const teRpc = new TextEncoder();
 
 /**
@@ -157,6 +163,20 @@ export function foldCustodyIntoStateRoot(
   if (custodyRoot == null) return base;
   const cust = toCheckedBytes(custodyRoot, 32, "custodyRoot");
   return sha3256(concatBytes(CUSTODY_STATE_FOLD_DOMAIN, base, cust));
+}
+
+/**
+ * Folds an optional Protocol V13 FIP-115 Mode B `custody_notes_root` into `state_root`
+ * (`fort-state/src/custody.rs::fold_custody_notes_into_state_root`).
+ */
+export function foldCustodyNotesIntoStateRoot(
+  stateRoot: Uint8Array,
+  custodyNotesRoot: Uint8Array | null | undefined
+): Uint8Array {
+  const base = toCheckedBytes(stateRoot, 32, "stateRoot");
+  if (custodyNotesRoot == null) return base;
+  const cn = toCheckedBytes(custodyNotesRoot, 32, "custodyNotesRoot");
+  return sha3256(concatBytes(CUSTODY_NOTES_STATE_FOLD_DOMAIN, base, cn));
 }
 
 const ALWAYS_QUOTE_INT_KEYS: ReadonlySet<string> = new Set([
@@ -448,10 +468,14 @@ export function computeSupplyRoot(snap: Record<string, string | number | bigint>
  * - Protocol `V1..=V9`: uses `fort:blk:hdr:v3:` byte-for-byte unchanged.
  * - Protocol `V10` (`v0.6.0` BFT): uses `fort:blk:hdr:v4:` committing to `round`,
  *   `parent_qc_hash`, `evidence_root`, and `committee_root` (`[D-HIGH-05]`).
- * - Protocol `V11+` (`v0.7.0` Genesis Economics): uses `fort:blk:hdr:v5:` committing to
+ * - Protocol `V11..=V12` (`v0.7.0` Genesis Economics): uses `fort:blk:hdr:v5:` committing to
  *   all V4 fields plus `FIP-104` `supply_root`.
+ * - Protocol `V13+` (`v0.8.0` Feature Freeze): uses `fort:blk:hdr:v6:` committing to all V5
+ *   fields plus `batch_seal_root`, `beacon_root`, `storage_root`, and `archive_manifest_root`.
  */
 export function computeBlockHeaderHash(h: any): Uint8Array {
+  const isV6 =
+    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V13_080;
   const isV5 =
     Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V11_GENESIS_ECON;
   const isV4 =
@@ -462,7 +486,7 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
       : new Uint8Array([0]);
   const pk = toCheckedBytes(h.proposer_pubkey, undefined, "header.proposer_pubkey");
   const parts: Uint8Array[] = [
-    isV5 ? HDR_V5_DOMAIN : isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
+    isV6 ? HDR_V6_DOMAIN : isV5 ? HDR_V5_DOMAIN : isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
     u64le(h.chain_id),
     u32le(h.protocol_version),
     upg,
@@ -501,6 +525,14 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
   }
   if (isV5) {
     parts.push(optHash(h.supply_root, "header.supply_root"));
+  }
+  if (isV6) {
+    parts.push(
+      optHash(h.batch_seal_root, "header.batch_seal_root"),
+      optHash(h.beacon_root, "header.beacon_root"),
+      optHash(h.storage_root, "header.storage_root"),
+      optHash(h.archive_manifest_root, "header.archive_manifest_root")
+    );
   }
   return sha3256(concatBytes(...parts));
 }

@@ -4,12 +4,12 @@ Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-D
 
 ## Features
 
-- **Protocol V9 KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`buildShieldedTransferTx`), anonymous contract deployments (`buildShieldedDeployTx`), and anonymous contract invocations (`buildShieldedContractCallTx`). Non-anonymous public transactions are disabled at the network level.
+- **Protocol V13 (Maranaia Testnet) KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`buildShieldedTransferTx`), anonymous contract deployments (`buildShieldedDeployTx`), and anonymous contract invocations (`buildShieldedContractCallTx`). Non-anonymous public transactions are disabled at the network level.
 - **Bundled `FIP-114` Level 2 Private FRC Suite (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `FRC-4634`)**: Ships precompiled `*.circuits.json` descriptors (`FRC34_CIRCUITS`, `FRC734_CIRCUITS`, `FRC3455_CIRCUITS`, `FRC2634_CIRCUITS`, `FRC4634_CIRCUITS`, `getStandardFrcCircuit`) and `--storage slots` compiled `contracts/*.solid` artifacts (emitting `fort:rcpt:v3:` events) alongside `proveForlicaCircuit`, `ShieldedMapTree`, and full calldata encoders (`encodeFrc4634Init` accepts `fort1...` Bech32m addresses directly).
 - **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8/V9 KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output.
 - **Pinned-Roster Finality & Local Note-Tree Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `finalityRejection`, `verifyReceiptDetailed`, `computeLocalNoteMerklePath`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback, `fort:rcpt:v3:` eventful receipts, and BigInt-safe `u128` RPC JSON parsing.
 - **Draft Mainnet Economics & Storage Helpers**: `quoteResourceFee` (`FIP-100`), `treasuryVesting` / `grexieSaleRemainingAfter` (`FIP-101`), and `deriveFip107Window` (`FIP-107`).
-- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet.fortitude.grexie.com` (Chain ID `4314`, Protocol V9), with `requestFaucetCode` + `requestFaucet` helpers and short automatic backoff retries on transient HTTP `503` quorum-readiness responses.
+- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet-maranaia.fortitude.grexie.com` (Chain ID `4314`, Protocol V13 (Maranaia Testnet)), with `requestFaucetCode` + `requestFaucet` helpers and short automatic backoff retries on transient HTTP `503` quorum-readiness responses.
 
 ## Quick Start
 
@@ -28,8 +28,8 @@ const wallet = reg.wallet ?? await WebAuthnPrfWallet.unlockWithPasskey({
   credentialIdBase64Url: reg.credentialIdBase64Url,
 });
 
-// 2. Connect to Fortitude v0.5.4 Testnet (Chain 4314, Protocol V9)
-const rpc = new FortitudeRpcClient("https://rpc.testnet.fortitude.grexie.com");
+// 2. Connect to Fortitude v0.5.4 Testnet (Chain 4314, Protocol V13 (Maranaia Testnet))
+const rpc = new FortitudeRpcClient("https://rpc.testnet-maranaia.fortitude.grexie.com");
 const payAddr = wallet.shieldedPaymentAddress; // canonical KoalaBear ShieldedPaymentAddress
 const forts2 = encodeShieldedAddressV2(payAddr); // checksummed forts2:... address
 
