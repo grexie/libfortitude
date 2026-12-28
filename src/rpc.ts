@@ -80,42 +80,44 @@ export interface NodeStatus {
   nullifier_root: string;
 }
 
+export type BytesLikeJson = string | number[] | Uint8Array;
+
 export interface StateCheckpointJson {
   chain_id: number;
-  genesis_hash: number[];
+  genesis_hash: BytesLikeJson;
   protocol_version: number;
   height: number;
   timestamp_ms: number;
-  block_hash: number[];
+  block_hash: BytesLikeJson;
   roots: {
-    state_root: number[];
-    accounts_root: number[];
-    note_root: number[];
-    nullifier_root: number[];
+    state_root: BytesLikeJson;
+    accounts_root: BytesLikeJson;
+    note_root: BytesLikeJson;
+    nullifier_root: BytesLikeJson;
     /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
-    custody_root?: number[];
+    custody_root?: BytesLikeJson;
   };
-  manifest_hash: number[];
+  manifest_hash: BytesLikeJson;
   validator: string;
   sig_alg: string;
-  pubkey: number[];
-  signature: number[];
+  pubkey: BytesLikeJson;
+  signature: BytesLikeJson;
 }
 
 export interface FinalityCertificateJson {
   chain_id: number;
-  genesis_hash: number[];
+  genesis_hash: BytesLikeJson;
   height: number;
-  block_hash: number[];
+  block_hash: BytesLikeJson;
   roots: {
-    state_root: number[];
-    accounts_root: number[];
-    note_root: number[];
-    nullifier_root: number[];
+    state_root: BytesLikeJson;
+    accounts_root: BytesLikeJson;
+    note_root: BytesLikeJson;
+    nullifier_root: BytesLikeJson;
     /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
-    custody_root?: number[];
+    custody_root?: BytesLikeJson;
   };
-  manifest_hash: number[];
+  manifest_hash: BytesLikeJson;
   attestations: StateCheckpointJson[];
 }
 
@@ -316,15 +318,30 @@ function sigAlgTag(alg: string): number {
   throw new Error(`unknown sig_alg: ${alg}`);
 }
 
-function toCheckedBytes(input: unknown, expectedLen?: number, label = "bytes"): Uint8Array {
+export function toCheckedBytes(input: unknown, expectedLen?: number, label = "bytes"): Uint8Array {
   if (input instanceof Uint8Array) {
     if (expectedLen !== undefined && input.length !== expectedLen) {
       throw new Error(`${label} must be ${expectedLen} bytes, got ${input.length}`);
     }
     return input;
   }
+  if (typeof input === "string") {
+    const clean = input.startsWith("0x") || input.startsWith("0X") ? input.slice(2) : input;
+    if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
+      throw new Error(`${label} is not a valid hex string`);
+    }
+    const byteLen = clean.length / 2;
+    if (expectedLen !== undefined && byteLen !== expectedLen) {
+      throw new Error(`${label} must be ${expectedLen} bytes, got ${byteLen}`);
+    }
+    const out = new Uint8Array(byteLen);
+    for (let i = 0; i < byteLen; i++) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
   if (!Array.isArray(input)) {
-    throw new Error(`${label} must be a byte array`);
+    throw new Error(`${label} must be a 0x hex string or byte array`);
   }
   if (expectedLen !== undefined && input.length !== expectedLen) {
     throw new Error(`${label} must be ${expectedLen} bytes, got ${input.length}`);
@@ -394,11 +411,11 @@ export function computeReceiptDigest(r: TxReceipt): Uint8Array {
     }
     let remaining = 4096;
     for (let i = 0; i < r.events!.length; i++) {
-      const ev = r.events![i];
-      if (!Array.isArray(ev) || ev.length === 0 || ev.length > remaining) {
+      const evBytes = toCheckedBytes(r.events![i], undefined, `receipt.events[${i}]`);
+      if (evBytes.length === 0 || evBytes.length > remaining) {
         throw new Error("invalid receipt event");
       }
-      remaining -= ev.length;
+      remaining -= evBytes.length;
     }
   }
   const parts: Uint8Array[] = [
@@ -644,7 +661,7 @@ export async function verifyReceiptDetailed(
     };
   }
 
-  let expectedHash = new Uint8Array(activeCert.block_hash);
+  let expectedHash = toCheckedBytes(activeCert.block_hash, 32, "cert.block_hash");
   for (let h = activeCert.height; h >= receipt.block_height; h--) {
     if (h === receipt.block_height) {
       const blk = await rpc.getBlock(h, { witnesses: false });
@@ -654,7 +671,7 @@ export async function verifyReceiptDetailed(
       }
       const digests = (blk.receipts as TxReceipt[]).map(computeReceiptDigest);
       const rcptRoot = computeListRoot(digests);
-      if (!eqBytes(rcptRoot, blk.header.receipts_root)) {
+      if (!eqBytes(rcptRoot, toCheckedBytes(blk.header.receipts_root, 32, "header.receipts_root"))) {
         return { status: "invalid", reason: `block #${h} receipts_root mismatch` };
       }
       const targetDigest = computeReceiptDigest(receipt);

@@ -2,6 +2,7 @@ import { sha3_256 } from "@noble/hashes/sha3";
 import { bytesToHex } from "./crypto.js";
 import {
   PROTOCOL_VERSION_V11_GENESIS_ECON,
+  toCheckedBytes,
   verifyFinalityCertificate,
   type FinalityCertificateJson,
 } from "./rpc.js";
@@ -329,10 +330,10 @@ export function verifyCertifiedArchiveRange(
   if (!verifyFinalityCertificate(cert, expectedChainId, trustedRoster, minQuorum, expectedGenesisHash)) {
     return { ok: false, reason: "finality certificate failed roster/quorum/signature/genesis verification" };
   }
-  const certStateRoot = Uint8Array.from(cert.roots.state_root);
-  const certAccountsRoot = Uint8Array.from(cert.roots.accounts_root);
-  const certNoteRoot = Uint8Array.from(cert.roots.note_root);
-  const certNullifierRoot = Uint8Array.from(cert.roots.nullifier_root);
+  const certStateRoot = toCheckedBytes(cert.roots.state_root, 32, "cert.roots.state_root");
+  const certAccountsRoot = toCheckedBytes(cert.roots.accounts_root, 32, "cert.roots.accounts_root");
+  const certNoteRoot = toCheckedBytes(cert.roots.note_root, 32, "cert.roots.note_root");
+  const certNullifierRoot = toCheckedBytes(cert.roots.nullifier_root, 32, "cert.roots.nullifier_root");
   const certProto = cert.attestations[0]?.protocol_version ?? 0;
   if (certProto < PROTOCOL_VERSION_V11_GENESIS_ECON) {
     const recomputedStateRoot = computeUnifiedStateRoot(
@@ -373,7 +374,7 @@ export function verifyCertifiedArchiveRange(
   if (manifest.compressedLen <= 0n || manifest.uncompressedLen <= 0n) {
     return { ok: false, reason: "manifest compressedLen and uncompressedLen must be positive" };
   }
-  const certBlockHash = Uint8Array.from(cert.block_hash);
+  const certBlockHash = toCheckedBytes(cert.block_hash, 32, "cert.block_hash");
   if (
     manifest.certifiedCheckpointHeight !== BigInt(cert.height) ||
     !eqBytes(manifest.certifiedCheckpointHash, certBlockHash)
@@ -590,10 +591,10 @@ export function verifyCertifiedArchiveRangeTwoLevel(
   if (!verifyFinalityCertificate(certReg, expectedChainId, trustedRoster, minQuorum, expectedGenesisHash)) {
     return { ok: false, reason: "registry finality certificate failed roster/quorum/signature/genesis verification" };
   }
-  const certStateRoot = Uint8Array.from(certReg.roots.state_root);
-  const certAccountsRoot = Uint8Array.from(certReg.roots.accounts_root);
-  const certNoteRoot = Uint8Array.from(certReg.roots.note_root);
-  const certNullifierRoot = Uint8Array.from(certReg.roots.nullifier_root);
+  const certStateRoot = toCheckedBytes(certReg.roots.state_root, 32, "certReg.roots.state_root");
+  const certAccountsRoot = toCheckedBytes(certReg.roots.accounts_root, 32, "certReg.roots.accounts_root");
+  const certNoteRoot = toCheckedBytes(certReg.roots.note_root, 32, "certReg.roots.note_root");
+  const certNullifierRoot = toCheckedBytes(certReg.roots.nullifier_root, 32, "certReg.roots.nullifier_root");
   const certRegProto = certReg.attestations[0]?.protocol_version ?? 0;
   if (
     certRegProto < PROTOCOL_VERSION_V11_GENESIS_ECON &&
