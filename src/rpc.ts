@@ -685,7 +685,7 @@ export async function verifyReceiptDetailed(
     if (!eqBytes(hdrHash, expectedHash)) {
       return { status: "invalid", reason: `header #${h} hash does not match certified chain` };
     }
-    expectedHash = new Uint8Array(hdr.parent_hash);
+    expectedHash = toCheckedBytes(hdr.parent_hash, 32, "header.parent_hash");
   }
   return { status: "invalid", reason: "header walk terminated without matching receipt height" };
 }
@@ -1401,10 +1401,12 @@ export class FortitudeRpcClient {
       throw new Error(`malformed note Merkle path for leafIndex ${leafIndex}`);
     }
     for (let lvl = 0; lvl < SHIELDED_TREE_DEPTH; lvl++) {
-      const [isRight, sib] = res.path.siblings[lvl];
+      const [isRight, sibRaw] = res.path.siblings[lvl];
+      const sib = toCheckedBytes(sibRaw as Uint8Array | number[] | string, 32, `siblings[${lvl}]`);
       if (isRight !== (((leafIndex >>> lvl) & 1) === 0) || sib.length !== 32) {
         throw new Error(`invalid Merkle path step at level ${lvl} for leafIndex ${leafIndex}`);
       }
+      res.path.siblings[lvl] = [isRight, Array.from(sib)];
     }
     if (opts?.expectedNoteRoot !== undefined) {
       const expectedRootBytes =

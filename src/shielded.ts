@@ -874,10 +874,10 @@ export function defaultGenesisHash(chainId: number): Uint8Array {
 function hashEncryptedNotes(notes: EncryptedNote[]): Uint8Array {
   const chunks: Uint8Array[] = [ENC_NOTES_HASH_DOMAIN, u32le(notes.length)];
   for (const n of notes) {
-    const kemCt = new Uint8Array(n.kem_ciphertext);
-    const ct = new Uint8Array(n.ciphertext);
-    const etag = new Uint8Array(n.ephemeral_tag);
-    const mac = new Uint8Array(n.mac);
+    const kemCt = normalizeWireBytes(n.kem_ciphertext as number[] | Uint8Array | string, "kem_ciphertext");
+    const ct = normalizeWireBytes(n.ciphertext as number[] | Uint8Array | string, "ciphertext");
+    const etag = normalizeWireBytes(n.ephemeral_tag as number[] | Uint8Array | string, "ephemeral_tag");
+    const mac = normalizeWireBytes(n.mac as number[] | Uint8Array | string, "mac");
     const h = sha3256(
       concatBytes(
         ENC_NOTE_SINGLE_DOMAIN,
@@ -1979,7 +1979,7 @@ export function verifyNoteMerklePath(
     const [isRight, sibArr] = path.siblings[lvl];
     const expectedIsRight = ((path.leaf_index >>> lvl) & 1) === 0;
     if (isRight !== expectedIsRight) return false;
-    const sib = new Uint8Array(sibArr);
+    const sib = normalizeWireBytes(sibArr as number[] | Uint8Array | string, `siblings[${lvl}]`);
     if (sib.length !== 32) return false;
     cur = isRight ? koalaMerkleHash(cur, sib) : koalaMerkleHash(sib, cur);
   }
