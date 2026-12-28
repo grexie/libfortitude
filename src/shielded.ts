@@ -747,6 +747,23 @@ export interface TryOpenShieldedNoteOptions {
   allowNonNative?: boolean;
 }
 
+function normalizeWireBytes(raw: number[] | Uint8Array | string, label: string): Uint8Array {
+  if (raw instanceof Uint8Array) return raw;
+  if (Array.isArray(raw)) return new Uint8Array(raw);
+  if (typeof raw === "string") {
+    const clean = raw.startsWith("0x") || raw.startsWith("0X") ? raw.slice(2) : raw;
+    if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
+      throw new Error(`Invalid hex encoding for ${label}`);
+    }
+    const out = new Uint8Array(clean.length / 2);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16);
+    }
+    return out;
+  }
+  throw new Error(`Unsupported byte field type for ${label}`);
+}
+
 export function tryOpenShieldedNote(
   wallet: WebAuthnPrfWallet,
   expectedCommitment: Uint8Array,
@@ -763,18 +780,19 @@ export function tryOpenShieldedNote(
   let blinding: Uint8Array | null = null;
   let returned = false;
   try {
-    const kemCt = new Uint8Array(encrypted.kem_ciphertext);
-    const ct = new Uint8Array(encrypted.ciphertext);
-    const mac = new Uint8Array(encrypted.mac);
-    if (ct.length !== FIXED_NOTE_PLAINTEXT_LEN) return null;
+    const kemCt = normalizeWireBytes(encrypted.kem_ciphertext as number[] | Uint8Array | string, "kem_ciphertext");
+    const ct = normalizeWireBytes(encrypted.ciphertext as number[] | Uint8Array | string, "ciphertext");
+    const mac = normalizeWireBytes(encrypted.mac as number[] | Uint8Array | string, "mac");
+    const epTag = normalizeWireBytes(encrypted.ephemeral_tag as number[] | Uint8Array | string, "ephemeral_tag");
+    if (ct.length !== FIXED_NOTE_PLAINTEXT_LEN || epTag.length !== 4) return null;
 
     sharedSecret = ml_kem768.decapsulate(kemCt, wallet.viewing.decapsulationKey);
     const etag = deriveEphemeralTag(sharedSecret);
     if (
-      etag[0] !== encrypted.ephemeral_tag[0] ||
-      etag[1] !== encrypted.ephemeral_tag[1] ||
-      etag[2] !== encrypted.ephemeral_tag[2] ||
-      etag[3] !== encrypted.ephemeral_tag[3]
+      etag[0] !== epTag[0] ||
+      etag[1] !== epTag[1] ||
+      etag[2] !== epTag[2] ||
+      etag[3] !== epTag[3]
     ) {
       return null;
     }
@@ -829,7 +847,7 @@ export function scanOwnedNotes(
   }
   const owned: OwnedShieldedNote[] = [];
   for (const rec of records) {
-    const cm = new Uint8Array(rec.commitment);
+    const cm = normalizeWireBytes(rec.commitment as number[] | Uint8Array | string, "commitment");
     const note = tryOpenShieldedNote(wallet, cm, rec.encrypted_note);
     if (note) {
       const nf = zkNullifier(wallet.spendKey, note.commitment);
