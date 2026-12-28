@@ -42,7 +42,7 @@ export const KOALA_PRIME = 0x7f000001;
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "6f0ee89cf20bda1eeee5a9a0f363d67cedede4f4eeb02cf80f32fd39a9c24a51";
+  "571a42f072c5ffaf3dae1c9ad2118d2d467651121d75eaca3908fb322548bdda";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -104,6 +104,7 @@ export interface ShieldedTxEnvelope {
         encrypted_notes: EncryptedNote[];
         attached_value_commitment: number[];
         disclosed_value: bigint | number | null;
+        has_mode_b_deposit?: boolean;
         fee: bigint | number;
         caller_tag: number[];
         target_contract: string | null;
@@ -914,6 +915,7 @@ export function computeShieldedPubInputsDigest(args: {
   encryptedNotes: EncryptedNote[];
   attachedValueCommitment: Uint8Array;
   disclosedValue: bigint | null;
+  hasModeBDeposit?: boolean;
   fee: bigint;
   gasLimit: number;
   gasPrice: bigint;
@@ -941,6 +943,7 @@ export function computeShieldedPubInputsDigest(args: {
   } else {
     chunks.push(new Uint8Array([0]));
   }
+  chunks.push(new Uint8Array([args.hasModeBDeposit ? 1 : 0]));
   chunks.push(
     u128le(args.fee),
     u64le(args.gasLimit),
@@ -1302,6 +1305,7 @@ export function buildShieldedContractCallTx(params: {
     const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
     const valCm = zkValueCommitment(attachedValue, valBlind);
     const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+    const hasModeBDeposit = disclosedValue === null && attachedValue > 0n;
 
     const pubDigest = computeShieldedPubInputsDigest({
       chainId,
@@ -1312,6 +1316,7 @@ export function buildShieldedContractCallTx(params: {
       encryptedNotes: [out0.encrypted, out1.encrypted],
       attachedValueCommitment: valCm,
       disclosedValue,
+      hasModeBDeposit,
       fee,
       gasLimit,
       gasPrice,
@@ -1349,6 +1354,7 @@ export function buildShieldedContractCallTx(params: {
       tag_salt_hex: tagSalt ? bytesToHex(tagSalt) : null,
       caller_tag_hex: bytesToHex(callerTag),
       disclosed_value: disclosedValue !== null ? disclosedValue.toString() : null,
+      has_mode_b_deposit: hasModeBDeposit,
       pub_inputs_digest_hex: bytesToHex(pubDigest),
       zk_blinding_seed_hex: bytesToHex(zkBlindingSeed),
     });
@@ -1368,6 +1374,7 @@ export function buildShieldedContractCallTx(params: {
             encrypted_notes: [out0.encrypted, out1.encrypted],
             attached_value_commitment: Array.from(valCm),
             disclosed_value: disclosedValue,
+            has_mode_b_deposit: hasModeBDeposit,
             fee,
             caller_tag: Array.from(callerTag),
             target_contract: contractAddress,
