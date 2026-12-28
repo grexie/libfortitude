@@ -21,13 +21,17 @@ import {
   decodeU128Le,
   deriveContractAddress,
   deriveFortAddress,
+  encodeFortAddress,
+  FortKeypair,
   hexToBytes,
   sha3256,
   shake256Xof,
+  signMlDsa65,
   StateKey,
   u128le,
   u32le,
   u64le,
+  verifyMlDsa65,
 } from "./crypto.js";
 import type { ShieldedPaymentAddress, WebAuthnPrfWallet } from "./webauthn-prf.js";
 
@@ -35,7 +39,50 @@ export const NATIVE_FORT_ASSET_ID = new Uint8Array(32);
 export const FIXED_NOTE_PLAINTEXT_LEN = 16 + 32 + 32 + 64; // 144 bytes
 export const SHIELDED_TREE_DEPTH = 20;
 export const SHIELDED_STARK_PROOF_VERSION = 3;
+export const SHIELDED_CALLER_TAG_PROOF_VERSION = 4;
 export const KOALA_PRIME = 0x7f000001;
+export const FIP103_SPONSOR_FUND_MAGIC = new TextEncoder().encode("FORT103F");
+const SPONSOR_ID_DOMAIN = new TextEncoder().encode("fort:sponsor:id:v1:");
+const SPONSOR_SIGN_DOMAIN = new TextEncoder().encode("fort:fip103:sponsor:v1:");
+const SPONSOR_UNSIGNED_BODY_DOMAIN = new TextEncoder().encode("fort:tx:body:v4:sponsored-unsigned:");
+const SPONSOR_REGISTRY_DOMAIN = new TextEncoder().encode("fort:fip103:sponsor-registry:v1:");
+
+/** Canonical 256-row FIP-114 L2 circuit for FIP-103 Mode B0 zero-note authenticated `caller_tag` proofs. */
+export const CALLER_TAG_AUTH_L2_PROGRAM = {
+  name: "fort:fip103:mode-b0:caller-tag:v1",
+  log_rows: 8,
+  num_public_blocks: 3,
+  num_witness_digests: 2,
+  num_merkle_paths: 0,
+  ops: [
+    {
+      Poseidon2Sponge: {
+        dom: 0x4654_0106, // DOM_TAG_CTX
+        inputs: [{ Pub: 0 }, { Witness: 1 }],
+        out_reg: 0,
+        bind_pub: null,
+        bind_pub_if_active: null,
+      },
+    },
+    {
+      Poseidon2Sponge: {
+        dom: 0x4654_0107, // DOM_CALLER_TAG
+        inputs: [{ Witness: 0 }, { Reg: 0 }],
+        out_reg: null,
+        bind_pub: 1,
+        bind_pub_if_active: null,
+      },
+    },
+    {
+      Move: {
+        src: { Pub: 2 },
+        out_reg: null,
+        bind_pub: null,
+        bind_pub_if_active: null,
+      },
+    },
+  ],
+} as const;
 /**
  * Pinned SHA-256 hex digest of the canonical `wasm/fort_zk.wasm` artifact (`[LIB-01]`).
  * `initFortZk()` computes SHA-256 over the fetched/loaded Wasm bytes and fails closed on mismatch
@@ -89,6 +136,18 @@ export interface OwnedShieldedNote extends ShieldedNote {
   nullifier_hex: string;
 }
 
+export interface FeeSponsorAuth {
+  sponsor_id: number[] | string;
+  profile: number[] | string;
+  sponsor_nonce: number | bigint;
+  max_sponsored_fee: bigint | number | string;
+  expiry_height: number | bigint;
+  target_scope: string | null;
+  sig_alg: "MlDsa65";
+  sponsor_pubkey: number[] | string;
+  sponsor_signature: number[] | string;
+}
+
 export interface ShieldedTxEnvelope {
   body: {
     chain_id: number;
@@ -110,6 +169,7 @@ export interface ShieldedTxEnvelope {
         target_contract: string | null;
         deploy_salt: number[] | null;
         payload: number[];
+        fee_sponsor?: FeeSponsorAuth | null;
       };
     };
   };
@@ -1398,6 +1458,348 @@ export function buildShieldedContractCallTx(params: {
     out0?.note.shared_secret.fill(0);
     out1?.note.blinding.fill(0);
     out1?.note.shared_secret.fill(0);
+  }
+}
+
+// ================================================================================================
+// FIP-103 Native Layer 1 Gas Sponsorship & Mode B0 Zero-Note Authenticated Caller Tag Proofs
+// ================================================================================================
+
+/** Returns the deterministic Layer 1 FIP-103 native Sponsor Registry precompile address. */
+export function fip103SponsorRegistryAddress(): string {
+  return encodeFortAddress(sha3256(SPONSOR_REGISTRY_DOMAIN));
+}
+
+/** Encodes a canonical 72-byte `FORT103F` Layer 1 sponsor budget funding payload. */
+export function encodeFip103SponsorFundPayload(
+  sponsorId: Uint8Array | string,
+  maxFeePerTx: bigint,
+  maxSpendPerEpoch: bigint
+): Uint8Array {
+  const idBytes = typeof sponsorId === "string" ? hexToBytes(sponsorId) : sponsorId;
+  if (idBytes.length !== 32) {
+    throw new Error(`sponsorId must be 32 bytes (got ${idBytes.length})`);
+  }
+  if (idBytes.every((b) => b === 0)) {
+    throw new Error("sponsorId cannot be all-zero");
+  }
+  if (maxFeePerTx <= 0n) {
+    throw new Error("maxFeePerTx must be positive");
+  }
+  if (maxSpendPerEpoch < maxFeePerTx) {
+    throw new Error("maxSpendPerEpoch must be >= maxFeePerTx");
+  }
+  return concatBytes(
+    FIP103_SPONSOR_FUND_MAGIC,
+    idBytes,
+    u128le(maxFeePerTx),
+    u128le(maxSpendPerEpoch)
+  );
+}
+
+/** Derives `sponsor_id = SHA3-256("fort:sponsor:id:v1:" || sponsor_pubkey)` matching `FIP-103` §2. */
+export function deriveSponsorId(sponsorPubkey: Uint8Array): Uint8Array {
+  return sha3256(concatBytes(SPONSOR_ID_DOMAIN, sponsorPubkey));
+}
+
+/**
+ * Computes canonical binary SHA3-256 digest of a shielded transaction body EXCLUDING `fee_sponsor`,
+ * byte-for-byte identical to Rust `TxBody::unsigned_sponsored_body_digest()`.
+ */
+export function computeUnsignedSponsoredBodyDigest(
+  body: ShieldedTxEnvelope["body"]
+): Uint8Array {
+  const s = body.kind.Shielded;
+  const anchorRoot = normalizeWireBytes(s.anchor_root, "anchor_root");
+  if (anchorRoot.length !== 32) throw new Error("anchor_root must be 32 bytes");
+  const nfs = s.nullifiers.map((nf, i) => {
+    const b = normalizeWireBytes(nf, `nullifiers[${i}]`);
+    if (b.length !== 32) throw new Error(`nullifiers[${i}] must be 32 bytes`);
+    return b;
+  });
+  const outCms = s.output_commitments.map((cm, i) => {
+    const b = normalizeWireBytes(cm, `output_commitments[${i}]`);
+    if (b.length !== 32) throw new Error(`output_commitments[${i}] must be 32 bytes`);
+    return b;
+  });
+  const valCm = normalizeWireBytes(s.attached_value_commitment, "attached_value_commitment");
+  if (valCm.length !== 32) throw new Error("attached_value_commitment must be 32 bytes");
+  const callerTag = normalizeWireBytes(s.caller_tag, "caller_tag");
+  if (callerTag.length !== 32) throw new Error("caller_tag must be 32 bytes");
+  const payload = normalizeWireBytes(s.payload, "payload");
+
+  const chunks: Uint8Array[] = [
+    SPONSOR_UNSIGNED_BODY_DOMAIN,
+    u64le(body.chain_id),
+    u64le(body.gas_limit),
+    u128le(BigInt(body.gas_price)),
+    encodeStateKeys(body.read_set),
+    encodeStateKeys(body.write_set),
+    new Uint8Array([1]),
+    anchorRoot,
+    u32le(nfs.length),
+    ...nfs,
+    u32le(outCms.length),
+    ...outCms,
+    hashEncryptedNotes(s.encrypted_notes),
+    valCm,
+  ];
+  if (s.disclosed_value !== null && s.disclosed_value !== undefined) {
+    chunks.push(new Uint8Array([1]), u128le(BigInt(s.disclosed_value)));
+  } else {
+    chunks.push(new Uint8Array([0]));
+  }
+  if (s.has_mode_b_deposit) {
+    chunks.push(new Uint8Array([1]));
+  }
+  chunks.push(u128le(BigInt(s.fee)), callerTag);
+  if (s.target_contract !== null && s.target_contract !== undefined) {
+    chunks.push(new Uint8Array([1]), decodeFortAddress(s.target_contract));
+  } else {
+    chunks.push(new Uint8Array([0]));
+  }
+  if (s.deploy_salt !== null && s.deploy_salt !== undefined) {
+    const salt = normalizeWireBytes(s.deploy_salt, "deploy_salt");
+    if (salt.length !== 32) throw new Error("deploy_salt must be 32 bytes");
+    chunks.push(new Uint8Array([1]), salt);
+  } else {
+    chunks.push(new Uint8Array([0]));
+  }
+  chunks.push(u32le(payload.length), payload);
+  return sha3256(concatBytes(...chunks));
+}
+
+/** Computes canonical `FIP-103` §2 sponsor signing digest matching `FeeSponsorAuth::signing_digest()`. */
+export function computeFeeSponsorSigningDigest(args: {
+  chainId: number;
+  genesisHash: Uint8Array;
+  profile: Uint8Array;
+  sponsorId: Uint8Array;
+  sponsorNonce: number | bigint;
+  maxSponsoredFee: bigint;
+  expiryHeight: number | bigint;
+  targetScope: string | null;
+  unsignedBodyDigest: Uint8Array;
+}): Uint8Array {
+  const chunks: Uint8Array[] = [
+    SPONSOR_SIGN_DOMAIN,
+    u64le(args.chainId),
+    args.genesisHash,
+    args.profile,
+    args.sponsorId,
+    u64le(args.sponsorNonce),
+    u128le(args.maxSponsoredFee),
+    u64le(args.expiryHeight),
+  ];
+  if (args.targetScope !== null && args.targetScope !== undefined) {
+    chunks.push(new Uint8Array([1]), decodeFortAddress(args.targetScope));
+  } else {
+    chunks.push(new Uint8Array([0]));
+  }
+  chunks.push(args.unsignedBodyDigest);
+  return sha3256(concatBytes(...chunks));
+}
+
+/** Signs a `FeeSponsorAuth` over an unsigned shielded `TxBody` using an ML-DSA-65 sponsor keypair. */
+export function signFeeSponsorAuth(args: {
+  body: ShieldedTxEnvelope["body"];
+  genesisHash: Uint8Array;
+  profile: Uint8Array;
+  sponsorNonce: number | bigint;
+  maxSponsoredFee: bigint;
+  expiryHeight: number | bigint;
+  targetScope: string | null;
+  sponsorKeypair: FortKeypair;
+}): FeeSponsorAuth {
+  const sponsorId = deriveSponsorId(args.sponsorKeypair.publicKey);
+  const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(args.body);
+  const digest = computeFeeSponsorSigningDigest({
+    chainId: args.body.chain_id,
+    genesisHash: args.genesisHash,
+    profile: args.profile,
+    sponsorId,
+    sponsorNonce: args.sponsorNonce,
+    maxSponsoredFee: args.maxSponsoredFee,
+    expiryHeight: args.expiryHeight,
+    targetScope: args.targetScope,
+    unsignedBodyDigest,
+  });
+  const sig = signMlDsa65(args.sponsorKeypair.secretKey, digest);
+  return {
+    sponsor_id: Array.from(sponsorId),
+    profile: Array.from(args.profile),
+    sponsor_nonce: Number(args.sponsorNonce),
+    max_sponsored_fee: args.maxSponsoredFee,
+    expiry_height: Number(args.expiryHeight),
+    target_scope: args.targetScope,
+    sig_alg: "MlDsa65",
+    sponsor_pubkey: Array.from(args.sponsorKeypair.publicKey),
+    sponsor_signature: Array.from(sig),
+  };
+}
+
+/** Independently verifies a returned `FeeSponsorAuth` against an unsigned `TxBody` before broadcast. */
+export function verifyFeeSponsorAuth(args: {
+  auth: FeeSponsorAuth;
+  body: ShieldedTxEnvelope["body"];
+  genesisHash: Uint8Array;
+}): boolean {
+  try {
+    const { auth, body, genesisHash } = args;
+    if (auth.sig_alg !== "MlDsa65") return false;
+    const pubkey = normalizeWireBytes(auth.sponsor_pubkey, "sponsor_pubkey");
+    const sig = normalizeWireBytes(auth.sponsor_signature, "sponsor_signature");
+    const sponsorId = normalizeWireBytes(auth.sponsor_id, "sponsor_id");
+    const profile = normalizeWireBytes(auth.profile, "profile");
+    if (sponsorId.length !== 32 || profile.length !== 32) return false;
+    if (!bytesEqual(deriveSponsorId(pubkey), sponsorId)) return false;
+    const s = body.kind.Shielded;
+    if (auth.target_scope !== null && auth.target_scope !== undefined) {
+      if (!s.target_contract) return false;
+      if (!bytesEqual(decodeFortAddress(auth.target_scope), decodeFortAddress(s.target_contract))) {
+        return false;
+      }
+    }
+    const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(body);
+    const digest = computeFeeSponsorSigningDigest({
+      chainId: body.chain_id,
+      genesisHash,
+      profile,
+      sponsorId,
+      sponsorNonce: BigInt(auth.sponsor_nonce),
+      maxSponsoredFee: BigInt(auth.max_sponsored_fee),
+      expiryHeight: BigInt(auth.expiry_height),
+      targetScope: auth.target_scope ?? null,
+      unsignedBodyDigest,
+    });
+    return verifyMlDsa65(pubkey, digest, sig);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds and proves a **FIP-103 Mode B0 zero-note authenticated `caller_tag` contract call**
+ * (`ShieldedProof { version: 4 }`, 256-row KoalaBear FRI STARK).
+ *
+ * Requires **0 FORT** and **0 shielded notes** in the caller's wallet! The caller's `spendKey`
+ * never leaves the device; the returned unsigned `env.body` is sent to a FIP-103 paymaster
+ * (e.g. `POST /api/sponsor/sign`) to obtain `fee_sponsor`, which is verified and attached
+ * to `env.body.kind.Shielded.fee_sponsor` before submitting to `/tx`.
+ */
+export function buildZeroNoteSponsoredContractCallTx(params: {
+  wallet: WebAuthnPrfWallet;
+  contractAddress: string;
+  payload: Uint8Array;
+  gasLimit?: number;
+  gasPrice?: bigint;
+  readSet?: StateKey[];
+  writeSet?: StateKey[];
+  scoped?: boolean;
+  chainId: number;
+  genesisHash?: Uint8Array;
+}): ShieldedTxEnvelope {
+  const { wallet, contractAddress, payload, chainId } = params;
+  wallet.assertNotZeroized();
+  const gasLimit = params.gasLimit ?? 1_500_000;
+  const gasPrice = params.gasPrice ?? 1_000_000n;
+  const readSet = params.readSet ?? [];
+  const writeSet = params.writeSet ?? [];
+  if (!Number.isSafeInteger(gasLimit) || gasLimit <= 0) {
+    throw new Error("Sponsored contract call gasLimit must be a positive safe integer");
+  }
+  if (gasPrice <= 0n) {
+    throw new Error("Sponsored contract call gasPrice must be positive");
+  }
+
+  const tagSalt = params.scoped === false ? randomBytes32() : null;
+  const zkBlindingSeed = randomBytes32();
+  try {
+    const contractBytes = decodeFortAddress(contractAddress);
+    if (contractBytes.every((b) => b === 0)) {
+      throw new Error("contractAddress cannot be all-zero");
+    }
+    const zero32 = new Uint8Array(32);
+    const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
+    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+
+    const pubDigest = computeShieldedPubInputsDigest({
+      chainId,
+      genesisHash,
+      anchorRoot: zero32,
+      nullifiers: [],
+      outputCommitments: [],
+      encryptedNotes: [],
+      attachedValueCommitment: zero32,
+      disclosedValue: null,
+      hasModeBDeposit: false,
+      fee: 0n,
+      gasLimit,
+      gasPrice,
+      readSet,
+      writeSet,
+      callerTag,
+      targetContractBytes: contractBytes,
+      deploySalt: null,
+      payload,
+    });
+
+    const skDigest = zkPoseidon2HashBytes(wallet.spendKey);
+    const saltDigest =
+      tagSalt && tagSalt.some((b) => b !== 0) ? zkPoseidon2HashBytes(tagSalt) : zero32;
+    const targetDigest = zkPoseidon2HashBytes(contractBytes);
+    const pubDigestKoala = zkPoseidon2HashBytes(pubDigest);
+
+    const l2Res = zkProveFip114L2({
+      program: CALLER_TAG_AUTH_L2_PROGRAM,
+      init_regs_hex: [],
+      digests_hex: [bytesToHex(skDigest), bytesToHex(saltDigest)],
+      values: [],
+      active_flag: true,
+      merkle_paths: [],
+      public_blocks_hex: [
+        bytesToHex(targetDigest),
+        bytesToHex(callerTag),
+        bytesToHex(pubDigestKoala),
+      ],
+      zk_blinding_seed_hex: bytesToHex(zkBlindingSeed),
+    });
+
+    return {
+      body: {
+        chain_id: chainId,
+        gas_limit: gasLimit,
+        gas_price: gasPrice,
+        read_set: readSet,
+        write_set: writeSet,
+        kind: {
+          Shielded: {
+            anchor_root: Array.from(zero32),
+            nullifiers: [],
+            output_commitments: [],
+            encrypted_notes: [],
+            attached_value_commitment: Array.from(zero32),
+            disclosed_value: null,
+            has_mode_b_deposit: false,
+            fee: 0n,
+            caller_tag: Array.from(callerTag),
+            target_contract: contractAddress,
+            deploy_salt: null,
+            payload: Array.from(payload),
+            fee_sponsor: null,
+          },
+        },
+      },
+      witness: {
+        Shielded: {
+          version: SHIELDED_CALLER_TAG_PROOF_VERSION,
+          stark_proof: Array.from(l2Res.proof),
+        },
+      },
+    };
+  } finally {
+    if (tagSalt) tagSalt.fill(0);
+    zkBlindingSeed.fill(0);
   }
 }
 
