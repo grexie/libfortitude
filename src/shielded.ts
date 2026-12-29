@@ -779,6 +779,98 @@ export function sealShieldedNote(
   };
 }
 
+/**
+ * Exact byte length of a canonical FIP-115 `custody.emitSealedOutput` sealed envelope:
+ * `stealth_pk_hash(32) || blinding(32) || kem_ciphertext(1088) || ephemeral_tag(4) || mac(32) || ciphertext(144) = 1332 bytes`.
+ */
+export const CUSTODY_SEALED_ENVELOPE_BYTES = 32 + 32 + 1088 + 4 + 32 + FIXED_NOTE_PLAINTEXT_LEN;
+
+export interface EncodedCustodySealedEnvelope {
+  /** Exact 1,332-byte canonical wire envelope accepted by Forlica `custody.emitSealedOutput(amount, envelope)`. */
+  envelope: Uint8Array;
+  /** Lowercase hex string (no `0x` prefix) of `envelope`. */
+  envelopeHex: string;
+  /** Deterministic 32-byte shielded note commitment that the host emits on-chain. */
+  noteCommitment: Uint8Array;
+  note: ShieldedNote;
+  encrypted: EncryptedNote;
+}
+
+/**
+ * Seals a fresh CSPRNG ML-KEM-768 shielded FORT output note for `recipient` (`forts2:...`, `forts1:...`,
+ * or `ShieldedPaymentAddress`) and packs it into the exact 1,332-byte FIP-115 `custody.emitSealedOutput`
+ * wire format (`stealth_pk_hash[32] || blinding[32] || kem_ct[1088] || ephemeral_tag[4] || mac[32] || ct[144]`).
+ */
+export function encodeCustodySealedEnvelope(
+  recipient: ShieldedPaymentAddress | string,
+  amount: bigint,
+  memo: Uint8Array = new Uint8Array()
+): EncodedCustodySealedEnvelope {
+  if (amount <= 0n || amount > (1n << 128n) - 1n) {
+    throw new RangeError("Custody sealed envelope amount must be in 1..=2^128-1");
+  }
+  const addr = typeof recipient === "string" ? decodeShieldedAddress(recipient) : recipient;
+  const { note, encrypted } = sealShieldedNote(addr, amount, NATIVE_FORT_ASSET_ID, memo);
+  const kemCt = Uint8Array.from(encrypted.kem_ciphertext);
+  const epTag = Uint8Array.from(encrypted.ephemeral_tag);
+  const mac = Uint8Array.from(encrypted.mac);
+  const ct = Uint8Array.from(encrypted.ciphertext);
+  if (kemCt.length !== 1088 || epTag.length !== 4 || mac.length !== 32 || ct.length !== FIXED_NOTE_PLAINTEXT_LEN) {
+    throw new Error("Internal error: sealed note component lengths do not match canonical FIP-115 layout");
+  }
+  const envelope = concatBytes(note.stealth_pk_hash, note.blinding, kemCt, epTag, mac, ct);
+  return {
+    envelope,
+    envelopeHex: bytesToHex(envelope),
+    noteCommitment: note.commitment,
+    note,
+    encrypted,
+  };
+}
+
+/** Unpacks a 1,332-byte canonical FIP-115 `custody.emitSealedOutput` envelope into its constituent fields. */
+export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
+  spendPk: Uint8Array;
+  blinding: Uint8Array;
+  kemCiphertext: Uint8Array;
+  ephemeralTag: [number, number, number, number];
+  mac: Uint8Array;
+  ciphertext: Uint8Array;
+  encrypted: EncryptedNote;
+} {
+  const bytes = typeof raw === "string" ? hexToBytes(raw) : raw;
+  if (bytes.length !== CUSTODY_SEALED_ENVELOPE_BYTES) {
+    throw new Error(
+      `Invalid FIP-115 custody sealed envelope length: expected ${CUSTODY_SEALED_ENVELOPE_BYTES} bytes, got ${bytes.length}`
+    );
+  }
+  const spendPk = bytes.slice(0, 32);
+  const blinding = bytes.slice(32, 64);
+  const kemCiphertext = bytes.slice(64, 1152);
+  const ephemeralTag: [number, number, number, number] = [
+    bytes[1152],
+    bytes[1153],
+    bytes[1154],
+    bytes[1155],
+  ];
+  const mac = bytes.slice(1156, 1188);
+  const ciphertext = bytes.slice(1188, 1332);
+  return {
+    spendPk,
+    blinding,
+    kemCiphertext,
+    ephemeralTag,
+    mac,
+    ciphertext,
+    encrypted: {
+      kem_ciphertext: Array.from(kemCiphertext),
+      ephemeral_tag: ephemeralTag,
+      mac: Array.from(mac),
+      ciphertext: Array.from(ciphertext),
+    },
+  };
+}
+
 export function sealDecoyNote(): { note: ShieldedNote; encrypted: EncryptedNote } {
   const throwaway = ml_kem768.keygen();
   const dummySpendKey = randomBytes32();

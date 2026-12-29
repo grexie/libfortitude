@@ -2,22 +2,29 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   bytesToHex,
+  CUSTODY_SEALED_ENVELOPE_BYTES,
   decodeAbiParam,
+  decodeCustodySealedEnvelope,
   decodeResult,
   encodeAbiParam,
   encodeCall,
+  encodeCustodySealedEnvelope,
   encodeFip4Bytes,
   encodeFip4ZkProof,
+  encodeShieldedAddressV2,
   fip4Selector,
   formatUnits,
   FortitudeRpcClient,
+  initFortZk,
   parseUnits,
+  tryOpenShieldedNote,
   u8le,
   u16le,
   u32le,
   u64le,
   u128le,
   u256le,
+  WebAuthnPrfWallet,
 } from "../src/index.js";
 
 test("v0.8.4 generic FIP-4 encodeCall & decodeResult cover primitives, arrays, tuples, init, and u32-framed zkProof", () => {
@@ -164,4 +171,37 @@ test("v0.8.4 submitTx retries idempotently on stale keep-alive UND_ERR_SOCKET re
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("v0.8.4 encodeCustodySealedEnvelope packs canonical 1332-byte FIP-115 layout and round-trips to spendable note", async () => {
+  await initFortZk();
+  const prfSeed = new Uint8Array(32).fill(0x42);
+  const wallet = WebAuthnPrfWallet.fromMasterSecret(prfSeed);
+  const forts2 = encodeShieldedAddressV2(wallet.shieldedPaymentAddress);
+  const amount = 2_500_000_000_000_000_000n; // 2.5 FORT
+  const memo = new TextEncoder().encode("wfort-unwrap");
+
+  const encoded = encodeCustodySealedEnvelope(forts2, amount, memo);
+  assert.equal(encoded.envelope.length, CUSTODY_SEALED_ENVELOPE_BYTES);
+  assert.equal(encoded.envelope.length, 1332);
+  assert.equal(encoded.envelopeHex.length, 1332 * 2);
+
+  const unpacked = decodeCustodySealedEnvelope(encoded.envelope);
+  assert.deepEqual(unpacked.spendPk, encoded.note.stealth_pk_hash);
+  assert.deepEqual(unpacked.blinding, encoded.note.blinding);
+  assert.equal(unpacked.kemCiphertext.length, 1088);
+  assert.equal(unpacked.ephemeralTag.length, 4);
+  assert.equal(unpacked.mac.length, 32);
+  assert.equal(unpacked.ciphertext.length, 144);
+
+  // Verify the recipient wallet can trial-decrypt and open the note with exact commitment & value
+  const opened = tryOpenShieldedNote(wallet, encoded.noteCommitment, unpacked.encrypted);
+  assert.ok(opened, "recipient wallet must open FIP-115 custody sealed envelope");
+  assert.equal(opened.value, amount);
+  assert.deepEqual(opened.commitment, encoded.noteCommitment);
+  assert.equal(new TextDecoder().decode(opened.memo.slice(0, memo.length)), "wfort-unwrap");
+
+  // Reject wrong lengths or zero amount
+  assert.throws(() => encodeCustodySealedEnvelope(forts2, 0n), /out of range|1\.\.=2\^128-1/);
+  assert.throws(() => decodeCustodySealedEnvelope(new Uint8Array(100)), /expected 1332 bytes/);
 });
