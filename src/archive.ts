@@ -264,8 +264,8 @@ export function verifyFip113ChunkProof(
 export interface ArchiveVerificationPins {
   /** Caller-pinned 32-byte ArchiveRegistry contract address (required for two-level verification). */
   expectedRegistryAddress?: Uint8Array;
-  /** Caller-pinned expected manifest state/storage key. */
-  expectedManifestStorageKey?: Uint8Array;
+  /** Caller-pinned non-empty expected manifest state/storage key (REQUIRED; fails closed if omitted — `SDK-007`). */
+  expectedManifestStorageKey: Uint8Array;
   /** Optional explicit shard byte length when known externally. */
   expectedShardLength?: number;
 }
@@ -306,14 +306,11 @@ export interface VerifyCertifiedArchiveResult {
 }
 
 /**
- * Fresh-client end-to-end verifier (`FIP-108` + `FIP-113`, `[A11]`):
- * Accepts ONLY a pinned trusted validator roster, expected chain/genesis, a `FinalityCertificate`,
- * and an untrusted archive response. Verifies:
- * 1. Quorum certificate signatures against `trustedRoster` and `expectedChainId`.
- * 2. SMT inclusion proof binding `SHA3-256("fort:fip108:manifest:v2:" || manifestBody)` to `cert.roots.accounts_root` (and unified `state_root`).
- * 3. Certified manifest `chainId`, `genesisHash`, `certifiedCheckpointHeight`, `certifiedCheckpointHash`.
- * 4. Exact placement match for `(provider, shardIndex, sectorOffset)` in the manifest.
- * 5. Chunk Merkle proofs against `manifest.shardRoots[shardIndex]` and exact extracted byte interval `[rangeOffset, rangeOffset + rangeLength)`.
+ * @deprecated Single-level archive verifier kept only for legacy fixtures (`SDK-007`).
+ * Use `verifyCertifiedArchiveRangeTwoLevel()` for production contracts (which verifies both
+ * contract `storage_root` AND `accounts_root` against a pinned `ArchiveRegistry` contract address).
+ * Requires explicit caller-pinned `pins.expectedManifestStorageKey` and enforces exact `shardLen`
+ * range and final-chunk bounds.
  */
 export function verifyCertifiedArchiveRange(
   trustedRoster: string[],
@@ -322,10 +319,16 @@ export function verifyCertifiedArchiveRange(
   minQuorum: number,
   cert: FinalityCertificateJson,
   resp: CertifiedArchiveResponse,
-  pins?: ArchiveVerificationPins
+  pins: ArchiveVerificationPins
 ): VerifyCertifiedArchiveResult {
   if (!(expectedGenesisHash instanceof Uint8Array) || expectedGenesisHash.length !== 32) {
     return { ok: false, reason: "expectedGenesisHash must be 32 bytes" };
+  }
+  if (!pins?.expectedManifestStorageKey || pins.expectedManifestStorageKey.length === 0) {
+    return {
+      ok: false,
+      reason: "caller-pinned non-empty expectedManifestStorageKey is required (SDK-007)",
+    };
   }
   if (!verifyFinalityCertificate(cert, expectedChainId, trustedRoster, minQuorum, expectedGenesisHash)) {
     return { ok: false, reason: "finality certificate failed roster/quorum/signature/genesis verification" };
@@ -382,7 +385,7 @@ export function verifyCertifiedArchiveRange(
     return { ok: false, reason: "manifest does not bind the supplied certified checkpoint height/hash" };
   }
 
-  if (pins?.expectedManifestStorageKey && !eqBytes(resp.manifestStateKey, pins.expectedManifestStorageKey)) {
+  if (!eqBytes(resp.manifestStateKey, pins.expectedManifestStorageKey)) {
     return { ok: false, reason: "manifestStateKey does not match caller-pinned expectedManifestStorageKey" };
   }
 
@@ -427,11 +430,19 @@ export function verifyCertifiedArchiveRange(
     return { ok: false, reason: "expectedShardLength must be a positive safe integer" };
   }
   const shardLen =
-    pins?.expectedShardLength !== undefined
+    pins.expectedShardLength !== undefined
       ? BigInt(pins.expectedShardLength)
       : (manifest.compressedLen + BigInt(manifest.k) - 1n) / BigInt(manifest.k);
+  if (BigInt(resp.rangeOffset) + BigInt(resp.rangeLength) > shardLen) {
+    return {
+      ok: false,
+      reason: `requested range [${resp.rangeOffset}, ${resp.rangeOffset + resp.rangeLength}) exceeds shardLen (${shardLen})`,
+    };
+  }
   const totalChunks = (shardLen + BigInt(chunkSize) - 1n) / BigInt(chunkSize);
   const expectedDepth = merkleDepthForLeaves(totalChunks);
+  const finalChunkRem = Number(shardLen % BigInt(chunkSize));
+  const expectedFinalChunkLen = finalChunkRem === 0 ? chunkSize : finalChunkRem;
 
   const firstChunk = Math.floor(resp.rangeOffset / chunkSize);
   const lastChunk = Math.floor((resp.rangeOffset + resp.rangeLength - 1) / chunkSize);
@@ -476,9 +487,13 @@ export function verifyCertifiedArchiveRange(
     if (!cBytes) {
       return { ok: false, reason: `missing proof for required chunk ${ci}` };
     }
-    const isNonFinal = ci < lastChunk || BigInt(ci) < totalChunks - 1n;
-    if (isNonFinal && cBytes.length !== chunkSize) {
-      return { ok: false, reason: `non-final chunk ${ci} has truncated length ${cBytes.length} != ${chunkSize}` };
+    const isFinalChunk = BigInt(ci) === totalChunks - 1n;
+    const expectedLen = isFinalChunk ? expectedFinalChunkLen : chunkSize;
+    if (cBytes.length !== expectedLen) {
+      return {
+        ok: false,
+        reason: `${isFinalChunk ? "final" : "non-final"} chunk ${ci} length ${cBytes.length} != expected ${expectedLen}`,
+      };
     }
     const cStart = ci * chunkSize;
     const sliceStart = Math.max(0, resp.rangeOffset - cStart);
@@ -705,8 +720,16 @@ export function verifyCertifiedArchiveRangeTwoLevel(
     pins.expectedShardLength !== undefined
       ? BigInt(pins.expectedShardLength)
       : (manifest.compressedLen + BigInt(manifest.k) - 1n) / BigInt(manifest.k);
+  if (BigInt(resp.rangeOffset) + BigInt(resp.rangeLength) > shardLen) {
+    return {
+      ok: false,
+      reason: `requested range [${resp.rangeOffset}, ${resp.rangeOffset + resp.rangeLength}) exceeds shardLen (${shardLen})`,
+    };
+  }
   const totalChunks = (shardLen + BigInt(chunkSize) - 1n) / BigInt(chunkSize);
   const expectedDepth = merkleDepthForLeaves(totalChunks);
+  const finalChunkRem = Number(shardLen % BigInt(chunkSize));
+  const expectedFinalChunkLen = finalChunkRem === 0 ? chunkSize : finalChunkRem;
 
   const firstChunk = Math.floor(resp.rangeOffset / chunkSize);
   const lastChunk = Math.floor((resp.rangeOffset + resp.rangeLength - 1) / chunkSize);
@@ -751,9 +774,13 @@ export function verifyCertifiedArchiveRangeTwoLevel(
     if (!cBytes) {
       return { ok: false, reason: `missing proof for required chunk ${ci}` };
     }
-    const isNonFinal = ci < lastChunk || BigInt(ci) < totalChunks - 1n;
-    if (isNonFinal && cBytes.length !== chunkSize) {
-      return { ok: false, reason: `non-final chunk ${ci} has truncated length ${cBytes.length} != ${chunkSize}` };
+    const isFinalChunk = BigInt(ci) === totalChunks - 1n;
+    const expectedLen = isFinalChunk ? expectedFinalChunkLen : chunkSize;
+    if (cBytes.length !== expectedLen) {
+      return {
+        ok: false,
+        reason: `${isFinalChunk ? "final" : "non-final"} chunk ${ci} length ${cBytes.length} != expected ${expectedLen}`,
+      };
     }
     const cStart = ci * chunkSize;
     const sliceStart = Math.max(0, resp.rangeOffset - cStart);

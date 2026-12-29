@@ -40,6 +40,7 @@ test("FIP-103 Mode B0 zero-note caller_tag STARK & FeeSponsorAuth round-trip", a
     wallet,
     contractAddress: daoContract,
     payload,
+    contractEnforcesReplayProtection: true,
     gasLimit: 1_500_000,
     gasPrice: 1_000_000n,
     scoped: true,

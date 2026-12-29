@@ -1,5 +1,5 @@
 import { concatBytes, decodeFortAddress, sha3256, u128le, u64le } from "./crypto.js";
-import { fip4Selector } from "./abi.js";
+import { fip4Selector, frc165InterfaceId } from "./abi.js";
 
 const enc = new TextEncoder();
 
@@ -63,20 +63,48 @@ export const FRC134_TIMEOUT_POLICY = Object.freeze({
 export type Frc134TimeoutPolicy =
   (typeof FRC134_TIMEOUT_POLICY)[keyof typeof FRC134_TIMEOUT_POLICY];
 
-/** `FRC-134` §3.3 canonical `FIP-4` 4-byte SHA3-256 selectors for `IFRC134Settlement`. */
+/** Canonical 16-method `IFRC134Settlement` FIP-4 method signatures matching `examples/frc134-settlement/src/lib.rs` (`FRC-005`). */
+export const FRC134_SIGNATURES = [
+  "registerKey(bytes)",
+  "createVault(bytes32,bytes32,bytes32,u64,uint128)",
+  "depositVault(bytes32)",
+  "requestWithdraw(bytes32)",
+  "finalizeWithdraw(bytes32,bytes)",
+  "openBucket(bytes32,bytes32,bytes32,uint128,u64,u64)",
+  "resizeBucketCoSigned(bytes32,u64,uint128,u64,u64,bytes,bytes)",
+  "rebalanceBuckets(bytes,bytes)",
+  "registerClaim(bytes32,u64,u64,uint128,u64,bytes)",
+  "submitCompletionClaim(bytes32,u64,u8,bytes,bytes)",
+  "vetoTicket(bytes32,bytes,bytes,bytes32,bytes32)",
+  "settleBatchTier1(bytes32,bytes,bytes,bytes)",
+  "settleCheckpointTier2(bytes32,u64,u64,uint128,u64,bytes,bytes,bytes)",
+  "reclaimExpired(bytes32,bytes)",
+  "slashEquivocation(bytes,bytes)",
+  "claimInsolvencyProRata(bytes32,bytes,bytes,bytes)",
+] as const;
+
+/** `FRC-134` §3.3 canonical 16-method `FIP-4` 4-byte SHA3-256 selectors for `IFRC134Settlement` (`FRC-005`). */
 export const FRC134_SELECTORS = Object.freeze({
   registerKey: fip4Selector("registerKey(bytes)"),
   createVault: fip4Selector("createVault(bytes32,bytes32,bytes32,u64,uint128)"),
   depositVault: fip4Selector("depositVault(bytes32)"),
   requestWithdraw: fip4Selector("requestWithdraw(bytes32)"),
+  finalizeWithdraw: fip4Selector("finalizeWithdraw(bytes32,bytes)"),
   openBucket: fip4Selector("openBucket(bytes32,bytes32,bytes32,uint128,u64,u64)"),
+  resizeBucketCoSigned: fip4Selector("resizeBucketCoSigned(bytes32,u64,uint128,u64,u64,bytes,bytes)"),
+  rebalanceBuckets: fip4Selector("rebalanceBuckets(bytes,bytes)"),
   registerClaim: fip4Selector("registerClaim(bytes32,u64,u64,uint128,u64,bytes)"),
+  submitCompletionClaim: fip4Selector("submitCompletionClaim(bytes32,u64,u8,bytes,bytes)"),
   vetoTicket: fip4Selector("vetoTicket(bytes32,bytes,bytes,bytes32,bytes32)"),
+  settleBatchTier1: fip4Selector("settleBatchTier1(bytes32,bytes,bytes,bytes)"),
+  settleCheckpointTier2: fip4Selector("settleCheckpointTier2(bytes32,u64,u64,uint128,u64,bytes,bytes,bytes)"),
   reclaimExpired: fip4Selector("reclaimExpired(bytes32,bytes)"),
+  slashEquivocation: fip4Selector("slashEquivocation(bytes,bytes)"),
+  claimInsolvencyProRata: fip4Selector("claimInsolvencyProRata(bytes32,bytes,bytes,bytes)"),
 });
 
-/** `FRC-165` interface ID for `IFRC134Settlement` (XOR of the 8 canonical `FRC134_SELECTORS`). */
-export const FRC134_INTERFACE_ID = Uint8Array.of(0x23, 0x51, 0x69, 0xae);
+/** `FRC-165` interface ID for full 16-method `IFRC134Settlement` (`0xb198c790`, computed dynamically as XOR of all 16 `FRC134_SELECTORS`). */
+export const FRC134_INTERFACE_ID = frc165InterfaceId(FRC134_SIGNATURES);
 
 /** `FRC-134` §3.1 canonical `ML-DSA-65` public key commitment (`SHA3-256("fort:frc134:pk:v1:" || pk)`). */
 export function computeFrc134PkHash(mlDsa65Pubkey: Uint8Array): Uint8Array {
@@ -183,10 +211,40 @@ export function computeFrc134AcceptAckSigningDigest(ticketId: Uint8Array): Uint8
   );
 }
 
-/** `FRC-134` §3.2 `Veto` consumer signing digest. */
+/** `FRC-134` §3.2 `Veto` consumer signing digest (v1, ticket-only). */
 export function computeFrc134VetoSigningDigest(ticketId: Uint8Array): Uint8Array {
   return sha3256(
     concatBytes(enc.encode("fort:frc134:sig:veto:v1:"), assertBytes32(ticketId, "ticketId"))
+  );
+}
+
+export interface Frc134VetoV2Params {
+  chainId: bigint | number;
+  /** Canonical 32-byte network genesis hash (`examples/frc134-settlement/src/lib.rs:1084`). */
+  genesisHash: Uint8Array;
+  contractAddress: string;
+  ticketId: Uint8Array;
+  upstreamBucketId: Uint8Array;
+  downstreamBucketId: Uint8Array;
+}
+
+/**
+ * `FRC-134` v2 domain- and bucket-bound `Veto` consumer signing digest (`FRC-005`), matching
+ * `examples/frc134-settlement/src/lib.rs:1084` byte-for-byte:
+ * `SHA3-256("fort:frc134:sig:veto:v2:" || chain_id_le || genesis_hash || contract_addr || ticket_id || upstream_bucket_id || downstream_bucket_id)`.
+ */
+export function computeFrc134VetoSigningDigestV2(params: Frc134VetoV2Params): Uint8Array {
+  const contractBytes = decodeFortAddress(params.contractAddress);
+  return sha3256(
+    concatBytes(
+      enc.encode("fort:frc134:sig:veto:v2:"),
+      u64le(BigInt(params.chainId)),
+      assertBytes32(params.genesisHash, "genesisHash"),
+      contractBytes,
+      assertBytes32(params.ticketId, "ticketId"),
+      assertBytes32(params.upstreamBucketId, "upstreamBucketId"),
+      assertBytes32(params.downstreamBucketId, "downstreamBucketId")
+    )
   );
 }
 
@@ -199,6 +257,8 @@ export function computeFrc134WaiverSigningDigest(ticketId: Uint8Array): Uint8Arr
 
 export interface Frc134ResizeCoSigParams {
   chainId: bigint | number;
+  /** Canonical 32-byte network genesis hash mandated by `FRC-134.md` §3.2 (`FRC-005`). */
+  genesisHash: Uint8Array;
   contractAddress: string;
   bucketId: Uint8Array;
   epoch: bigint;
@@ -207,13 +267,17 @@ export interface Frc134ResizeCoSigParams {
   seqWatermark: bigint;
 }
 
-/** `FRC-134` §3.2 `ResizeCoSig` beneficiary signing digest. */
+/**
+ * `FRC-134` §3.2 `ResizeCoSig` beneficiary signing digest (`FRC-005`):
+ * `SHA3-256("fort:frc134:sig:resize:v1:" || chain_id_le || genesis_hash || contract_addr || bucket_id || epoch_le || new_balance_le || new_acceptance_expiry_le || seq_watermark_le)`.
+ */
 export function computeFrc134ResizeCoSigDigest(params: Frc134ResizeCoSigParams): Uint8Array {
   const contractBytes = decodeFortAddress(params.contractAddress);
   return sha3256(
     concatBytes(
       enc.encode("fort:frc134:sig:resize:v1:"),
       u64le(BigInt(params.chainId)),
+      assertBytes32(params.genesisHash, "genesisHash"),
       contractBytes,
       assertBytes32(params.bucketId, "bucketId"),
       u64le(params.epoch),

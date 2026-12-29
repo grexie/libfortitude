@@ -59,7 +59,7 @@ test("v0.8.4 generic FIP-4 encodeCall & decodeResult cover primitives, arrays, t
         ],
       },
       {
-        kind: "function",
+        kind: "shielded_function",
         name: "shieldedSwap",
         signature: "shieldedSwap(tag32,uint128,bytes)",
         inputs: [
@@ -187,7 +187,7 @@ test("v0.8.4 encodeCustodySealedEnvelope packs canonical 1332-byte FIP-115 layou
   assert.equal(encoded.envelopeHex.length, 1332 * 2);
 
   const unpacked = decodeCustodySealedEnvelope(encoded.envelope);
-  assert.deepEqual(unpacked.spendPk, encoded.note.stealth_pk_hash);
+  assert.deepEqual(unpacked.stealthPkHash, encoded.note.stealth_pk_hash);
   assert.deepEqual(unpacked.blinding, encoded.note.blinding);
   assert.equal(unpacked.kemCiphertext.length, 1088);
   assert.equal(unpacked.ephemeralTag.length, 4);

@@ -29,6 +29,8 @@ import {
 // ================================================================================================
 
 export const DOM_SPEND_PK = 0x4654_0101;
+export const DOM_TAG_CTX = 0x4654_0106;
+export const DOM_CALLER_TAG = 0x4654_0107;
 export const DOM_FRC34_OWNER = 0x4654_3401;
 export const DOM_FRC34_MAP = 0x4654_3402;
 export const DOM_FRC34_ENTRY = 0x4654_3403;
@@ -47,6 +49,9 @@ export const DOM_FRC2634_PERMIT = 0x4654_2602;
 export const DOM_FRC2634_NF = 0x4654_2603;
 export const DOM_FRC2634_CONSUME_NF = 0x4654_2604;
 export const DOM_FRC2634_SPEND = 0x4654_2605;
+export const DOM_FRC2634_SCOPED_SCOPE = 0x4654_2606;
+export const DOM_FRC2634_SCOPED_NF = 0x4654_2607;
+export const DOM_FRC2634_SCOPED_DIGEST = 0x4654_2608;
 export const DOM_FRC4634_SHARE = 0x4654_4601;
 export const DOM_FRC4634_NF = 0x4654_4602;
 export const DOM_FRC4634_DEPOSIT_NF = 0x4654_4603;
@@ -134,6 +139,23 @@ export const FRC2634_SIGNATURES = [
   "shieldedConsumePermit(bytes32,bytes32,bytes32,bytes32,u64,bytes32,bytes,bytes)",
 ] as const;
 
+export const FRC2634_REVOCABLE_SIGNATURES = [
+  "totalPermitsRevoked()",
+  "shieldedRevokePermit(bytes32,bytes32,bytes32,bytes32,bytes)",
+] as const;
+
+/**
+ * Canonical `IFRC2634ScopedPermit` extension signatures (`FRC-001`):
+ * `consumeScopedPermitAndCall` takes `(bytes32 tokenOwnerTag, tag32 spender, ...)` (selector `0x82f27f17`),
+ * matching `IFRC2634ScopedPermit.for`, `ScopedPermitFRC20.for`, and `WFORT.for`.
+ */
+export const FRC2634_SCOPED_PERMIT_SIGNATURES = [
+  "domainSeparator()",
+  "genesisHash()",
+  "isPermitNullified(bytes32)",
+  "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)",
+] as const;
+
 export const FRC4634_SIGNATURES = [
   "name()",
   "symbol()",
@@ -155,7 +177,7 @@ export const FRC4634_SIGNATURES = [
   "redeemClaimAssets(bytes32)",
   "shieldedDeposit(bytes32,bytes32,bytes32,uint128,uint128,uint128,bytes32,bytes32,bytes32,bytes,bytes)",
   "shieldedTransferShares(bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
-  "shieldedRedeem(bytes32,bytes32,bytes32,bytes32,bytes32,uint128,bytes32,bytes32,bytes,bytes)",
+  "shieldedRedeem(bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,bytes32,bytes32,bytes,bytes)",
   "shieldedClaimRedemption(bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
   "shieldedAccrueYield(bytes32,bytes32,bytes32,uint128,bytes32,bytes)",
 ] as const;
@@ -164,6 +186,10 @@ export const FRC34_INTERFACE_ID = frc165InterfaceId(FRC34_SIGNATURES);
 export const FRC734_INTERFACE_ID = frc165InterfaceId(FRC734_SIGNATURES);
 export const FRC3455_INTERFACE_ID = frc165InterfaceId(FRC3455_SIGNATURES);
 export const FRC2634_INTERFACE_ID = frc165InterfaceId(FRC2634_SIGNATURES);
+/** Canonical FRC-165 interface ID for `IFRC2634Revocable` (`Adv FRC-010`). */
+export const FRC2634_REVOCABLE_INTERFACE_ID = frc165InterfaceId(FRC2634_REVOCABLE_SIGNATURES);
+/** Canonical FRC-165 interface ID for `IFRC2634ScopedPermit` (`0x797eaa0c`, `FRC-001`). */
+export const FRC2634_SCOPED_PERMIT_INTERFACE_ID = frc165InterfaceId(FRC2634_SCOPED_PERMIT_SIGNATURES);
 export const FRC4634_INTERFACE_ID = frc165InterfaceId(FRC4634_SIGNATURES);
 
 // ================================================================================================
@@ -579,17 +605,25 @@ export function deriveFrc2634RegisterNullifier(
   ]);
 }
 
+/**
+ * Derives the shared private FRC-2634 permit lifecycle nullifier used by BOTH
+ * `shieldedConsumePermit` and `shieldedRevokePermit` (`Adv FRC-010`):
+ * `poseidon2(DOM_FRC2634_CONSUME_NF, domainSep, permitCm, permitSalt)`.
+ */
 export function deriveFrc2634ConsumeNullifier(
   domainSep: Uint8Array | string,
-  spenderSk: Uint8Array | string,
-  permitCm: Uint8Array | string
+  permitCm: Uint8Array | string,
+  permitSalt: Uint8Array | string
 ): Uint8Array {
   return zkPoseidon2Sponge(DOM_FRC2634_CONSUME_NF, [
     parseCanonicalDigest(domainSep, "domainSep"),
-    parseCanonicalDigest(spenderSk, "spenderSk"),
     parseCanonicalDigest(permitCm, "permitCm"),
+    parseCanonicalDigest(permitSalt, "permitSalt"),
   ]);
 }
+
+/** Alias for `deriveFrc2634ConsumeNullifier` used by `IFRC2634Revocable.shieldedRevokePermit` (`Adv FRC-010`). */
+export const deriveFrc2634RevokeNullifier = deriveFrc2634ConsumeNullifier;
 
 export function deriveFrc2634SpendCommit(
   domainSep: Uint8Array | string,
@@ -602,6 +636,74 @@ export function deriveFrc2634SpendCommit(
     parseCanonicalDigest(ownerCommit, "ownerCommit"),
     zkU128ToLimbs5Pad8(assertU128(spendAmount, "spendAmount")),
     parseCanonicalDigest(spendBlind, "spendBlind"),
+  ]);
+}
+
+// --- IFRC2634ScopedPermit (`FRC-001`) ---
+/**
+ * Computes canonical `IFRC2634ScopedPermit` `domainSeparator`:
+ * `P2Compress(P2Compress(P2(tokenAddress), P2(u64_le(chainId))), P2(genesisHash))`.
+ */
+export function computeFrc2634ScopedDomainSeparator(
+  tokenAddress: string | Uint8Array,
+  chainId: bigint | number,
+  genesisHash: Uint8Array | string
+): Uint8Array {
+  const baseDom = computeFrcDomainSeparator(tokenAddress, chainId);
+  const genDigest = zkPoseidon2HashBytes(parseBytes32(genesisHash, "genesisHash"));
+  return zkPoseidon2Compress(baseDom, genDigest);
+}
+
+/**
+ * Computes `IFRC2634ScopedPermit` `scopeHash = P2Sponge(0x46542606, domainSep, genesisDigest, assetHash, spenderHash, operationHash)`.
+ */
+export function deriveFrc2634ScopedScopeHash(
+  domainSep: Uint8Array | string,
+  genesisDigest: Uint8Array | string,
+  assetHash: Uint8Array | string,
+  spenderHash: Uint8Array | string,
+  operationHash: Uint8Array | string
+): Uint8Array {
+  return zkPoseidon2Sponge(DOM_FRC2634_SCOPED_SCOPE, [
+    parseCanonicalDigest(domainSep, "domainSep"),
+    parseCanonicalDigest(genesisDigest, "genesisDigest"),
+    parseCanonicalDigest(assetHash, "assetHash"),
+    parseCanonicalDigest(spenderHash, "spenderHash"),
+    parseCanonicalDigest(operationHash, "operationHash"),
+  ]);
+}
+
+/**
+ * Computes `IFRC2634ScopedPermit` `permitDigest = P2Sponge(0x46542608, scopeHash, tokenOwnerTag, limbs5(maxAmount), limbs5(expiryMs), permitNonce)`.
+ */
+export function deriveFrc2634ScopedPermitDigest(
+  scopeHash: Uint8Array | string,
+  tokenOwnerTag: Uint8Array | string,
+  maxAmount: bigint,
+  expiryMs: bigint | number,
+  permitNonce: Uint8Array | string
+): Uint8Array {
+  return zkPoseidon2Sponge(DOM_FRC2634_SCOPED_DIGEST, [
+    parseCanonicalDigest(scopeHash, "scopeHash"),
+    parseCanonicalDigest(tokenOwnerTag, "tokenOwnerTag"),
+    zkU128ToLimbs5Pad8(assertU128(maxAmount, "maxAmount")),
+    zkU128ToLimbs5Pad8(assertPositiveU64(expiryMs, "expiryMs")),
+    parseCanonicalDigest(permitNonce, "permitNonce"),
+  ]);
+}
+
+/**
+ * Computes `IFRC2634ScopedPermit` `permitNf = P2Sponge(0x46542607, domainSep, koalaSpendSk, permitDigest)`.
+ */
+export function deriveFrc2634ScopedPermitNullifier(
+  domainSep: Uint8Array | string,
+  koalaSpendSk: Uint8Array | string,
+  permitDigest: Uint8Array | string
+): Uint8Array {
+  return zkPoseidon2Sponge(DOM_FRC2634_SCOPED_NF, [
+    parseCanonicalDigest(domainSep, "domainSep"),
+    parseCanonicalDigest(koalaSpendSk, "koalaSpendSk"),
+    parseCanonicalDigest(permitDigest, "permitDigest"),
   ]);
 }
 
@@ -730,6 +832,11 @@ export function proveForlicaCircuit(
     publicU128s?: Record<string, bigint>;
     publicU64s?: Record<string, bigint | number>;
     zkBlindingSeedHex?: string;
+    /**
+     * Optional `ZK-010` chain ID to emit a domain-bound `FTL2PF02` proof & `FTL2ST02` statement
+     * envelope bound to `(chainId, contractAddress)` (required by all `forc 0.8.7` contracts).
+     */
+    chainId?: number | bigint;
   }
 ): Fip114L2ProveResult {
   const zeroHex = "00".repeat(32);
@@ -800,7 +907,8 @@ export function proveForlicaCircuit(
     }
   }
 
-  const contractDigest = contractAddressKoalaDigest(contractAddress);
+  const contractRaw = parseAddressOrBytes32(contractAddress, "contractAddress");
+  const contractDigest = zkPoseidon2HashBytes(contractRaw);
   const publicBlocksHex: string[] = [];
   for (const b of circuit.public_bindings) {
     if (b === "ContractAddress") {
@@ -839,6 +947,9 @@ export function proveForlicaCircuit(
     merkle_paths: merklePaths,
     public_blocks_hex: publicBlocksHex,
     zk_blinding_seed_hex: witness.zkBlindingSeedHex,
+    ...(witness.chainId !== undefined
+      ? { chainId: witness.chainId, contractAddress: contractRaw }
+      : {}),
   });
   if (bytesToHex(res.verifierId) !== circuit.verifier_id_hex) {
     throw new Error(
@@ -1253,6 +1364,215 @@ export function encodeFrc2634ShieldedConsumePermit(params: {
   );
 }
 
+export function encodeFrc2634ShieldedRevokePermit(params: {
+  domainSep: Uint8Array | string;
+  anchorRoot: Uint8Array | string;
+  revokeNf: Uint8Array | string;
+  auxHash: Uint8Array | string;
+  zkProof: Uint8Array;
+}): Uint8Array {
+  return concatBytes(
+    fip4Selector("shieldedRevokePermit(bytes32,bytes32,bytes32,bytes32,bytes)"),
+    parseCanonicalDigest(params.domainSep, "domainSep"),
+    parseCanonicalDigest(params.anchorRoot, "anchorRoot"),
+    parseCanonicalDigest(params.revokeNf, "revokeNf"),
+    parseCanonicalDigest(params.auxHash, "auxHash"),
+    encodeL2Proof(params.zkProof)
+  );
+}
+
+/**
+ * Encodes `IFRC2634ScopedPermit.consumeScopedPermitAndCall(bytes32,tag32,...)` (`0x82f27f17`, `FRC-001`).
+ */
+export function encodeFrc2634ConsumeScopedPermitAndCall(params: {
+  tokenOwnerTag: Uint8Array | string;
+  spender: Uint8Array | string;
+  spenderHash: Uint8Array | string;
+  operationHash: Uint8Array | string;
+  genesisDigest: Uint8Array | string;
+  assetHash: Uint8Array | string;
+  domainSep: Uint8Array | string;
+  zeroSalt?: Uint8Array | string;
+  permitDigest: Uint8Array | string;
+  permitNf: Uint8Array | string;
+  maxAmount: bigint;
+  amount: bigint;
+  expiryMs: bigint | number;
+  callbackData: Uint8Array;
+  zkProof: Uint8Array;
+}): Uint8Array {
+  const maxAmt = assertU128(params.maxAmount, "maxAmount");
+  const amt = assertU128(params.amount, "amount");
+  if (amt <= 0n || amt > maxAmt) {
+    throw new RangeError(`IFRC2634ScopedPermit amount (${amt}) must satisfy 0 < amount <= maxAmount (${maxAmt})`);
+  }
+  const zeroSalt = params.zeroSalt ? parseCanonicalDigest(params.zeroSalt, "zeroSalt") : new Uint8Array(32);
+  return concatBytes(
+    fip4Selector(
+      "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
+    ),
+    parseCanonicalDigest(params.tokenOwnerTag, "tokenOwnerTag"),
+    parseAddressOrBytes32(params.spender, "spender"),
+    parseCanonicalDigest(params.spenderHash, "spenderHash"),
+    parseCanonicalDigest(params.operationHash, "operationHash"),
+    parseCanonicalDigest(params.genesisDigest, "genesisDigest"),
+    parseCanonicalDigest(params.assetHash, "assetHash"),
+    parseCanonicalDigest(params.domainSep, "domainSep"),
+    zeroSalt,
+    parseCanonicalDigest(params.permitDigest, "permitDigest"),
+    parseCanonicalDigest(params.permitNf, "permitNf"),
+    u128le(maxAmt),
+    u128le(amt),
+    u64le(assertPositiveU64(params.expiryMs, "expiryMs")),
+    encodeFip4Bytes(params.callbackData),
+    encodeL2Proof(params.zkProof)
+  );
+}
+
+/**
+ * End-to-end `IFRC2634ScopedPermit` witness builder, STARK prover, and calldata encoder (`FRC-001`).
+ */
+export function proveFrc2634ScopedPermit(params: {
+  circuit: CompiledForlicaCircuitJson;
+  /** Raw 32-byte wallet `spendKey` (automatically hashed to KoalaBear `spendSk`). */
+  walletSpendKey: Uint8Array | string;
+  tokenAddress: string | Uint8Array;
+  spenderAddress: string | Uint8Array;
+  chainId: bigint | number;
+  genesisHash: Uint8Array | string;
+  maxAmount: bigint;
+  amount: bigint;
+  expiryMs: bigint | number;
+  callbackData: Uint8Array;
+  /** Optional canonical 32-byte KoalaBear nonce; randomly generated if omitted. */
+  permitNonce?: Uint8Array | string;
+  zkBlindingSeedHex?: string;
+}): {
+  proveResult: Fip114L2ProveResult;
+  calldata: Uint8Array;
+  tokenOwnerTag: Uint8Array;
+  spenderHash: Uint8Array;
+  operationHash: Uint8Array;
+  genesisDigest: Uint8Array;
+  assetHash: Uint8Array;
+  domainSep: Uint8Array;
+  scopeHash: Uint8Array;
+  permitDigest: Uint8Array;
+  permitNf: Uint8Array;
+  permitNonce: Uint8Array;
+} {
+  const maxAmt = assertU128(params.maxAmount, "maxAmount");
+  const amt = assertU128(params.amount, "amount");
+  if (amt <= 0n || amt > maxAmt) {
+    throw new RangeError(`IFRC2634ScopedPermit amount (${amt}) must satisfy 0 < amount <= maxAmount (${maxAmt})`);
+  }
+  const remainingCap = maxAmt - amt;
+  const expiry = assertPositiveU64(params.expiryMs, "expiryMs");
+  const zeroSalt = new Uint8Array(32);
+  const spendSk = deriveFrcKoalaSpendSk(params.walletSpendKey);
+  const nonceBytes = new Uint8Array(32);
+  if (!params.permitNonce) {
+    globalThis.crypto.getRandomValues(nonceBytes);
+  }
+  const permitNonce = params.permitNonce
+    ? parseCanonicalDigest(params.permitNonce, "permitNonce")
+    : zkPoseidon2HashBytes(nonceBytes);
+  nonceBytes.fill(0);
+
+  try {
+    const tokenRaw = parseAddressOrBytes32(params.tokenAddress, "tokenAddress");
+    const spenderRaw = parseAddressOrBytes32(params.spenderAddress, "spenderAddress");
+    const assetHash = zkPoseidon2HashBytes(tokenRaw);
+    const spenderHash = zkPoseidon2HashBytes(spenderRaw);
+    const operationHash = zkPoseidon2HashBytes(params.callbackData);
+    const genesisDigest = zkPoseidon2HashBytes(parseBytes32(params.genesisHash, "genesisHash"));
+    const domainSep = computeFrc2634ScopedDomainSeparator(tokenRaw, params.chainId, params.genesisHash);
+    const tagCtx = zkPoseidon2Sponge(DOM_TAG_CTX, [assetHash, zeroSalt]);
+    const tokenOwnerTag = zkPoseidon2Sponge(DOM_CALLER_TAG, [spendSk, tagCtx]);
+    const scopeHash = deriveFrc2634ScopedScopeHash(
+      domainSep,
+      genesisDigest,
+      assetHash,
+      spenderHash,
+      operationHash
+    );
+    const permitDigest = deriveFrc2634ScopedPermitDigest(
+      scopeHash,
+      tokenOwnerTag,
+      maxAmt,
+      expiry,
+      permitNonce
+    );
+    const permitNf = deriveFrc2634ScopedPermitNullifier(domainSep, spendSk, permitDigest);
+
+    const proveResult = proveForlicaCircuit(params.circuit, tokenRaw, {
+      privateDigests: {
+        spendSk,
+        permitNonce,
+      },
+      privateU128s: {
+        remainingCap,
+      },
+      publicBytes32: {
+        assetHash,
+        zeroSalt,
+        tokenOwnerTag,
+        domainSep,
+        genesisDigest,
+        spender: spenderRaw,
+        spenderHash,
+        operationHash,
+        permitDigest,
+        permitNf,
+      },
+      publicU128s: {
+        maxAmount: maxAmt,
+        amount: amt,
+      },
+      publicU64s: {
+        expiryMs: expiry,
+      },
+      chainId: params.chainId,
+      zkBlindingSeedHex: params.zkBlindingSeedHex,
+    });
+
+    const calldata = encodeFrc2634ConsumeScopedPermitAndCall({
+      tokenOwnerTag,
+      spender: spenderRaw,
+      spenderHash,
+      operationHash,
+      genesisDigest,
+      assetHash,
+      domainSep,
+      zeroSalt,
+      permitDigest,
+      permitNf,
+      maxAmount: maxAmt,
+      amount: amt,
+      expiryMs: expiry,
+      callbackData: params.callbackData,
+      zkProof: proveResult.proof,
+    });
+
+    return {
+      proveResult,
+      calldata,
+      tokenOwnerTag,
+      spenderHash,
+      operationHash,
+      genesisDigest,
+      assetHash,
+      domainSep,
+      scopeHash,
+      permitDigest,
+      permitNf,
+      permitNonce,
+    };
+  } finally {
+    spendSk.fill(0);
+  }
+}
+
 // --- FRC-4634 ---
 export function encodeFrc4634Init(params: {
   name: string;
@@ -1339,6 +1659,7 @@ export function encodeFrc4634ShieldedRedeem(params: {
   nf1: Uint8Array | string;
   changeCm: Uint8Array | string;
   sharesToRedeem: bigint;
+  minAssetsOut: bigint;
   claimCommitment: Uint8Array | string;
   auxHash: Uint8Array | string;
   encryptedNotes: Uint8Array;
@@ -1346,7 +1667,7 @@ export function encodeFrc4634ShieldedRedeem(params: {
 }): Uint8Array {
   return concatBytes(
     fip4Selector(
-      "shieldedRedeem(bytes32,bytes32,bytes32,bytes32,bytes32,uint128,bytes32,bytes32,bytes,bytes)"
+      "shieldedRedeem(bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,bytes32,bytes32,bytes,bytes)"
     ),
     parseCanonicalDigest(params.domainSep, "domainSep"),
     parseCanonicalDigest(params.anchorRoot, "anchorRoot"),
@@ -1354,6 +1675,7 @@ export function encodeFrc4634ShieldedRedeem(params: {
     parseCanonicalDigest(params.nf1, "nf1"),
     parseCanonicalDigest(params.changeCm, "changeCm"),
     u128le(assertU128(params.sharesToRedeem, "sharesToRedeem")),
+    u128le(assertU128(params.minAssetsOut, "minAssetsOut")),
     parseCanonicalDigest(params.claimCommitment, "claimCommitment"),
     parseCanonicalDigest(params.auxHash, "auxHash"),
     encodeFip4Bytes(params.encryptedNotes),

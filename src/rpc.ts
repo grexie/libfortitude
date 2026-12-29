@@ -94,8 +94,10 @@ export interface StateCheckpointJson {
     accounts_root: BytesLikeJson;
     note_root: BytesLikeJson;
     nullifier_root: BytesLikeJson;
-    /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
-    custody_root?: BytesLikeJson;
+    /** Optional FIP-115 Mode A custody root when provided by V11+ proofs/snapshots. */
+    custody_root?: BytesLikeJson | null;
+    /** Optional FIP-115 Mode B custody notes root when provided by V13+ proofs/snapshots (`SDK-002`). */
+    custody_notes_root?: BytesLikeJson | null;
   };
   manifest_hash: BytesLikeJson;
   validator: string;
@@ -114,8 +116,10 @@ export interface FinalityCertificateJson {
     accounts_root: BytesLikeJson;
     note_root: BytesLikeJson;
     nullifier_root: BytesLikeJson;
-    /** Optional FIP-115 custody root when provided by V11+ proofs/snapshots. */
-    custody_root?: BytesLikeJson;
+    /** Optional FIP-115 Mode A custody root when provided by V11+ proofs/snapshots. */
+    custody_root?: BytesLikeJson | null;
+    /** Optional FIP-115 Mode B custody notes root when provided by V13+ proofs/snapshots (`SDK-002`). */
+    custody_notes_root?: BytesLikeJson | null;
   };
   manifest_hash: BytesLikeJson;
   attestations: StateCheckpointJson[];
@@ -147,10 +151,12 @@ const HDR_V4_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v4:");
 const HDR_V5_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v5:");
 const HDR_V6_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v6:");
 const SUPPLY_DOMAIN = new TextEncoder().encode("fort:supply:v1:");
+const SUPPLY_V2_DOMAIN = new TextEncoder().encode("fort:supply:v2:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const CUSTODY_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v2:custody:");
-const CUSTODY_NOTES_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v3:custody-notes:");
+/** Exact consensus Mode B state-root fold domain (`fort-state/src/custody.rs:99`, `SDK-002`). */
+const CUSTODY_NOTES_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v3:modeb:");
 const teRpc = new TextEncoder();
 
 /**
@@ -450,32 +456,71 @@ export function computeListRoot(hashes: Uint8Array[]): Uint8Array {
   return sha3256(concatBytes(LIST_DOMAIN, ...hashes));
 }
 
+const SUPPLY_V1_FIELDS = [
+  "genesis_initial_minted",
+  "validator_rewards_emitted",
+  "validator_pending_liabilities",
+  "ecosystem_grants_emitted",
+  "community_adoption_emitted",
+  "grexie_treasury_emitted",
+  "security_research_emitted",
+  "total_base_fee_burned",
+  "total_contract_burned",
+  "total_contract_custody",
+  "total_priority_tips_paid",
+  "legacy_v5_frozen_public_tips",
+  "total_emitted",
+  "issued_net_of_burns",
+] as const;
+
+const SUPPLY_V2_FIELDS = [
+  "genesis_initial_minted",
+  "validator_rewards_emitted",
+  "validator_pending_liabilities",
+  "ecosystem_grants_emitted",
+  "community_adoption_emitted",
+  "grexie_treasury_emitted",
+  "security_research_emitted",
+  "sponsored_transactions_emitted",
+  "total_base_fee_burned",
+  "total_contract_burned",
+  "total_contract_custody",
+  "total_priority_tips_paid",
+  "legacy_v5_frozen_public_tips",
+  "total_emitted",
+  "issued_net_of_burns",
+] as const;
+
 /**
- * Computes canonical `FIP-104` `supply_root = SHA3-256("fort:supply:v1:" || 14 x u128_le)`
- * matching `fort-node::economics::SupplySnapshot::supply_root()` (including `FIP-115`
- * `total_contract_burned` and `total_contract_custody`).
+ * Explicit `FIP-104` v2 `supply_root = SHA3-256("fort:supply:v2:" || 15 x u128_le)`
+ * matching `fort_state::SupplyState::supply_root_v2()` (`SDK-003`).
+ */
+export function computeSupplyRootV2(snap: Record<string, string | number | bigint>): Uint8Array {
+  return sha3256(
+    concatBytes(
+      SUPPLY_V2_DOMAIN,
+      ...SUPPLY_V2_FIELDS.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`)))
+    )
+  );
+}
+
+/**
+ * Computes canonical `FIP-104` `supply_root` matching `fort_state::SupplyState::supply_root()` (`SDK-003`):
+ * - Uses 14-field `"fort:supply:v1:"` when `sponsored_transactions_emitted == 0`.
+ * - Switches automatically to 15-field `"fort:supply:v2:"` once `sponsored_transactions_emitted > 0`.
  */
 export function computeSupplyRoot(snap: Record<string, string | number | bigint>): Uint8Array {
-  const fields = [
-    "genesis_initial_minted",
-    "validator_rewards_emitted",
-    "validator_pending_liabilities",
-    "ecosystem_grants_emitted",
-    "community_adoption_emitted",
-    "grexie_treasury_emitted",
-    "security_research_emitted",
-    "total_base_fee_burned",
-    "total_contract_burned",
-    "total_contract_custody",
-    "total_priority_tips_paid",
-    "legacy_v5_frozen_public_tips",
-    "total_emitted",
-    "issued_net_of_burns",
-  ] as const;
+  const sponsored = toSafeUint128(
+    snap.sponsored_transactions_emitted ?? 0n,
+    "supply.sponsored_transactions_emitted"
+  );
+  if (sponsored > 0n) {
+    return computeSupplyRootV2(snap);
+  }
   return sha3256(
     concatBytes(
       SUPPLY_DOMAIN,
-      ...fields.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`)))
+      ...SUPPLY_V1_FIELDS.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`)))
     )
   );
 }
@@ -563,7 +608,11 @@ export interface ReceiptVerificationResult {
 export interface VerifyReceiptOptions {
   expectedChainId?: number;
   expectedGenesisHash?: Uint8Array;
-  expectedTxHashHex?: string;
+  /**
+   * Required 32-byte hex transaction hash binding the verified receipt to the locally submitted
+   * transaction (`Grok SDK-002`). Fails closed with `"tx_hash_mismatch"` if omitted or malformed.
+   */
+  expectedTxHashHex: string;
   pinnedRoster?: readonly string[];
   minQuorum?: number;
   maxHops?: number;
@@ -571,9 +620,9 @@ export interface VerifyReceiptOptions {
 
 /**
  * Independently verifies a transaction receipt against a quorum-signed `FinalityCertificate`
- * using a separately distributed pinned validator roster AND explicit network/tx-ID binding (`[P1-06]`):
+ * using a separately distributed pinned validator roster AND mandatory network/tx-ID binding (`[P1-06]`, `Grok SDK-002`):
  * 1. Enforces `expectedChainId` (default `DEFAULT_CHAIN_ID = 4314`) so certificates from retired chains fail!
- * 2. When `expectedTxHashHex` is supplied, verifies `receipt.tx_hash` matches the locally submitted tx ID.
+ * 2. Requires `expectedTxHashHex` (32-byte hex) and verifies `receipt.tx_hash` matches the submitted tx ID.
  * 3. If `cert.height - receipt.block_height > maxHops` (default 64), automatically queries
  *    `GET /finality/at/:height` for a nearer persisted checkpoint so historical receipts verify cleanly!
  * 4. Clearly distinguishes `"out_of_range"`, `"chain_mismatch"`, `"tx_hash_mismatch"`, and `"invalid"`.
@@ -582,12 +631,12 @@ export async function verifyReceiptDetailed(
   rpc: FortitudeRpcClient,
   receipt: TxReceipt,
   cert: FinalityCertificateJson,
-  opts: VerifyReceiptOptions = {}
+  opts: VerifyReceiptOptions
 ): Promise<ReceiptVerificationResult> {
-  const expectedChainId = opts.expectedChainId ?? DEFAULT_CHAIN_ID;
-  const pinnedRoster = opts.pinnedRoster ?? FORTITUDE_TESTNET_ROSTER;
-  const minQuorum = opts.minQuorum;
-  const maxHops = opts.maxHops ?? 64;
+  const expectedChainId = opts?.expectedChainId ?? DEFAULT_CHAIN_ID;
+  const pinnedRoster = opts?.pinnedRoster ?? FORTITUDE_TESTNET_ROSTER;
+  const minQuorum = opts?.minQuorum;
+  const maxHops = opts?.maxHops ?? 64;
 
   if (!receipt || !Number.isSafeInteger(receipt.block_height) || receipt.block_height < 0) {
     return { status: "invalid", reason: "receipt block_height must be a non-negative safe integer" };
@@ -600,15 +649,26 @@ export async function verifyReceiptDetailed(
     return { status: "invalid", reason: (e as Error).message };
   }
 
-  if (opts.expectedTxHashHex) {
-    const expectedClean = opts.expectedTxHashHex.replace(/^0x/i, "").toLowerCase();
-    const actualClean = bytesToHex(receiptTxHash).toLowerCase();
-    if (actualClean !== expectedClean) {
-      return {
-        status: "tx_hash_mismatch",
-        reason: `receipt tx_hash ${actualClean} != expected ${expectedClean}`,
-      };
-    }
+  if (typeof opts?.expectedTxHashHex !== "string" || opts.expectedTxHashHex.trim().length === 0) {
+    return {
+      status: "tx_hash_mismatch",
+      reason: "expectedTxHashHex is required to bind receipt verification to the submitted transaction",
+    };
+  }
+  let expectedTxHash: Uint8Array;
+  try {
+    expectedTxHash = toCheckedBytes(opts.expectedTxHashHex.trim(), 32, "expectedTxHashHex");
+  } catch {
+    return {
+      status: "tx_hash_mismatch",
+      reason: "expectedTxHashHex must be a valid 32-byte hex transaction hash",
+    };
+  }
+  if (!eqBytes(receiptTxHash, expectedTxHash)) {
+    return {
+      status: "tx_hash_mismatch",
+      reason: `receipt tx_hash ${bytesToHex(receiptTxHash)} != expected ${bytesToHex(expectedTxHash)}`,
+    };
   }
 
   let activeCert = cert;
@@ -691,16 +751,17 @@ export async function verifyReceiptDetailed(
 }
 
 /**
- * Boolean convenience wrapper around `verifyReceiptDetailed` (`[P1-06]`).
+ * Boolean convenience wrapper around `verifyReceiptDetailed` (`[P1-06]`, `Grok SDK-002`).
+ * Requires `expectedTxHashHex` so callers cannot accidentally accept an unrelated transaction's receipt.
  */
 export async function verifyReceiptAgainstCertificate(
   rpc: FortitudeRpcClient,
   receipt: TxReceipt,
   cert: FinalityCertificateJson,
+  expectedTxHashHex: string,
   pinnedRoster: readonly string[] = FORTITUDE_TESTNET_ROSTER,
   minQuorum?: number,
-  expectedChainId = DEFAULT_CHAIN_ID,
-  expectedTxHashHex?: string
+  expectedChainId = DEFAULT_CHAIN_ID
 ): Promise<boolean> {
   const res = await verifyReceiptDetailed(rpc, receipt, cert, {
     expectedChainId,
@@ -741,9 +802,12 @@ export function finalityRejection(
   if (cert.chain_id !== expectedChainId) return "chain";
   if (!Array.isArray(trustedValidators) || trustedValidators.length === 0) return "roster";
   const trustedSet = new Set(trustedValidators);
-  // `[AUD-01]` NEVER derive `effectiveMinQuorum` from untrusted `cert.attestations[0]?.protocol_version`!
-  // Default unconditionally to strict BFT quorum `floor(2N/3) + 1` (historical Chain 4080 callers pass `minQuorum: 2`).
-  const effectiveMinQuorum = minQuorum ?? strictBftQuorum(trustedSet.size);
+  // `[AUD-01]`, `SDK-006`, `Grok SDK-002`: NEVER derive `effectiveMinQuorum` from untrusted
+  // certificate metadata, and enforce the strict BFT supermajority quorum floor `floor(2N/3) + 1`
+  // unconditionally across ALL networks and ALL validator rosters (Mainnet 4134, Testnet 4314,
+  // and custom rosters alike).
+  const strictFloor = strictBftQuorum(trustedSet.size);
+  const effectiveMinQuorum = minQuorum ?? strictFloor;
   if (!Number.isInteger(effectiveMinQuorum) || effectiveMinQuorum <= 0) return "threshold";
   if (
     expectedGenesisHash !== undefined &&
@@ -752,11 +816,7 @@ export function finalityRejection(
     return "encoding";
   }
   if (trustedSet.size < effectiveMinQuorum) return "threshold";
-  if (
-    (expectedChainId === DEFAULT_CHAIN_ID || expectedChainId === 4134) &&
-    FORTITUDE_TESTNET_ROSTER.every((v) => trustedSet.has(v)) &&
-    effectiveMinQuorum < strictBftQuorum(trustedSet.size)
-  ) {
+  if (effectiveMinQuorum < strictFloor) {
     return "threshold";
   }
   if (
@@ -795,9 +855,21 @@ export function finalityRejection(
     concatBytes(STATE_ROOT_DOMAIN, certAccountsRoot, certNoteRoot, certNullifierRoot)
   );
   let certCustodyRoot: Uint8Array | null = null;
-  if (cert.roots.custody_root !== undefined) {
+  if (cert.roots.custody_root != null) {
     try {
       certCustodyRoot = toCheckedBytes(cert.roots.custody_root, 32, "cert.roots.custody_root");
+    } catch {
+      return "encoding";
+    }
+  }
+  let certCustodyNotesRoot: Uint8Array | null = null;
+  if (cert.roots.custody_notes_root != null) {
+    try {
+      certCustodyNotesRoot = toCheckedBytes(
+        cert.roots.custody_notes_root,
+        32,
+        "cert.roots.custody_notes_root"
+      );
     } catch {
       return "encoding";
     }
@@ -853,7 +925,7 @@ export function finalityRejection(
     ) {
       return "statement";
     }
-    if (att.roots.custody_root !== undefined) {
+    if (att.roots.custody_root != null) {
       let attCustody: Uint8Array;
       try {
         attCustody = toCheckedBytes(att.roots.custody_root, 32, "att.roots.custody_root");
@@ -861,6 +933,21 @@ export function finalityRejection(
         return "encoding";
       }
       if (certCustodyRoot === null || !eqBytes(attCustody, certCustodyRoot)) {
+        return "statement";
+      }
+    }
+    if (att.roots.custody_notes_root != null) {
+      let attCustodyNotes: Uint8Array;
+      try {
+        attCustodyNotes = toCheckedBytes(
+          att.roots.custody_notes_root,
+          32,
+          "att.roots.custody_notes_root"
+        );
+      } catch {
+        return "encoding";
+      }
+      if (certCustodyNotesRoot === null || !eqBytes(attCustodyNotes, certCustodyNotesRoot)) {
         return "statement";
       }
     }
@@ -908,13 +995,24 @@ export function finalityRejection(
     return "insufficient_distinct_votes";
   }
   // Protocol V1..=V10 certificates strictly commit `state_root = SHA3-256("fort:state-root:v1:" || accounts || note || nullifier)`.
-  // Protocol V11+ (`FIP-115`) folds non-empty contract custody into `state_root = SHA3-256("fort:state:v2:custody:" || base_state_root || custody_root)`
-  // while keeping the 4-field `StateRoots` wire struct backwards-compatible (`[NEW-H1]`).
+  // Protocol V11..=V12 (`FIP-115` Mode A) folds non-empty `custody_root` under `"fort:state:v2:custody:"`.
+  // Protocol V13+ (`FIP-115` Mode A + Mode B) additionally folds non-empty `custody_notes_root` under `"fort:state:v3:modeb:"` (`SDK-002`).
   if (expectedProtocolVersion === null || expectedProtocolVersion < PROTOCOL_VERSION_V11_GENESIS_ECON) {
-    if (certCustodyRoot !== null) return "statement";
+    if (certCustodyRoot !== null || certCustodyNotesRoot !== null) return "statement";
     if (!eqBytes(certStateRoot, expectedBaseStateRoot)) return "statement";
-  } else if (certCustodyRoot !== null) {
-    const folded = foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot);
+  } else if (expectedProtocolVersion < PROTOCOL_VERSION_V13_080) {
+    if (certCustodyNotesRoot !== null) return "statement";
+    if (certCustodyRoot !== null) {
+      const folded = foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot);
+      if (!eqBytes(certStateRoot, folded)) return "statement";
+    } else if (certStateRoot.every((b) => b === 0)) {
+      return "statement";
+    }
+  } else if (certCustodyRoot !== null || certCustodyNotesRoot !== null) {
+    const folded = foldCustodyNotesIntoStateRoot(
+      foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot),
+      certCustodyNotesRoot
+    );
     if (!eqBytes(certStateRoot, folded)) return "statement";
   } else if (certStateRoot.every((b) => b === 0)) {
     return "statement";
@@ -923,13 +1021,14 @@ export function finalityRejection(
 }
 
 /**
- * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`, `[LIB-H09]`):
- * requires non-empty `trustedValidators` (`trustedSet.size >= minQuorum && minQuorum > 0`),
- * enforces unified `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`, consistent
- * `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
+ * Cryptographically verifies a multi-validator `FinalityCertificate` client-side (`[P0-02]`, `[P1-06]`, `[LIB-H09]`, `SDK-006`, `Grok SDK-002`):
+ * requires non-empty `trustedValidators` (`trustedSet.size >= minQuorum && minQuorum >= strictBftQuorum(N)`),
+ * enforces unified / custody-folded `state_root` recomputation, verifies `att.sig_alg === "MlDsa65"`,
+ * consistent `protocol_version`, `deriveFortAddress(pubkey) === validator`, membership in `trustedValidators`,
  * and ML-DSA-65 signatures over `fort:ckpt:v2:` for `>= minQuorum` distinct agreeing signers.
- * When `minQuorum` is omitted, defaults to `strictBftQuorum(trustedValidators.length)` for
- * Protocol `V10+` BFT certificates and `2` for legacy `V1..=V9` certificates.
+ * When `minQuorum` is omitted, defaults unconditionally to `strictBftQuorum(trustedValidators.length)`
+ * (`floor(2N/3) + 1`), and any explicit `minQuorum` below that strict BFT supermajority floor is rejected
+ * across all networks and rosters.
  */
 export function verifyFinalityCertificate(
   cert: FinalityCertificateJson,
@@ -1468,6 +1567,14 @@ export class FortitudeRpcClient {
     return res;
   }
 
+  /**
+   * Queries `GET /nullifier/:nf` for a single note nullifier.
+   *
+   * **PRIVACY WARNING (`PRIVACY-001`, `Grok SDK-002`):** Issuing per-note `/nullifier/:nf`
+   * lookups against an untrusted third-party RPC node reveals to the RPC operator which exact
+   * shielded notes belong to the caller's IP address *before* they are spent. Prefer bulk
+   * block/note scanning against a self-hosted node or a privacy-preserving proxy/Tor transport.
+   */
   isNullifierSpent(nullifierHex: string): Promise<{ nullifier: string; spent: boolean }> {
     const nf = FortitudeRpcClient.validateHexPathParam(nullifierHex, "nullifierHex");
     return this.get(`/nullifier/${nf}`);
@@ -1587,14 +1694,19 @@ export class FortitudeRpcClient {
     const connect = () => {
       if (stopped) return;
       options.onStateChange?.("connecting");
-      ws = new WsCtor(this.wsUrl);
+      let url = this.wsUrl;
+      if (this.apiKey) {
+        const sep = url.includes("?") ? "&" : "?";
+        url = `${url}${sep}api_key=${encodeURIComponent(this.apiKey)}`;
+      }
+      ws = new WsCtor(url);
       ws.onopen = () => {
         delay = Math.max(500, options.reconnectDelayMs ?? 1500);
         options.onStateChange?.("open");
       };
       ws.onmessage = (msg: { data: unknown }) => {
         try {
-          const ev = JSON.parse(String(msg.data)) as BlockEvent;
+          const ev = parseJsonSafeBigInt<BlockEvent>(String(msg.data));
           if (ev && typeof ev.height === "number") {
             onEvent(ev);
           }

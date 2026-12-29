@@ -1,0 +1,17 @@
+{
+  "schema": "fortitude-wasm-provenance-v1",
+  "artifact": "wasm/fort_zk.wasm",
+  "sha256": "bc71ac6d9cccfc0d164343a2e22147599f7ed914cbef0d213f78a166ec65961b",
+  "size_bytes": 2015090,
+  "wasi_imports": 0,
+  "fort_repo": "https://github.com/grexie/fortitude",
+  "fort_commit": "703d53aa147b41237842f1e29d957a5bed6eee81",
+  "fort_crate": "fort-zk",
+  "fort_dirty": false,
+  "target": "wasm32-unknown-unknown",
+  "profile": "release",
+  "locked": true,
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "build_script": "scripts/build-wasm.sh"
+}

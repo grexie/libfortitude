@@ -165,6 +165,152 @@ export interface Fip4ContractAbi {
   circuits?: readonly { function_name?: string; signature?: string; selector?: string }[];
 }
 
+const ABI_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/**
+ * Splits a comma-separated FIP-4 ABI parameter list while tracking nested parentheses so
+ * tuple types like `(uint64,address),(uint8,(address,bytes32))` are preserved intact.
+ */
+function splitTopLevelParams(rawParams: string): string[] {
+  const trimmed = rawParams.trim();
+  if (!trimmed) return [];
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth < 0) {
+        throw new Error(`Unbalanced parentheses in FIP-4 ABI parameter list: ${rawParams}`);
+      }
+    } else if (ch === "," && depth === 0) {
+      const part = trimmed.slice(start, i).trim();
+      if (!part) {
+        throw new Error(`Empty parameter in FIP-4 ABI parameter list: ${rawParams}`);
+      }
+      out.push(part);
+      start = i + 1;
+    }
+  }
+  if (depth !== 0) {
+    throw new Error(`Unbalanced parentheses in FIP-4 ABI parameter list: ${rawParams}`);
+  }
+  const last = trimmed.slice(start).trim();
+  if (!last) {
+    throw new Error(`Trailing comma in FIP-4 ABI parameter list: ${rawParams}`);
+  }
+  out.push(last);
+  return out;
+}
+
+/**
+ * Canonicalizes a Forlica / Solidity ABI type name into its exact `FIP-4` selector type string
+ * matching `forc/src/ast.rs::Type::canonical_fip4()` (`SDK-011`, `Grok SDK-001`):
+ *   - `uint8..uint64` -> `u8..u64`, `uint` / `u256` -> `uint256`, `u128` -> `uint128`
+ *   - `int8..int64` -> `i8..i64`, `int` / `i256` -> `int256`, `i128` -> `int128`
+ *   - `address` -> `tag32`
+ *   - Tuples `(T1,T2,...)`, nested tuples, and arrays `(T1,T2)[]` / `T[N]` are canonicalized recursively.
+ */
+export function canonicalizeFip4Type(raw: string): string {
+  const t = raw.trim();
+  if (!t) {
+    throw new Error("Empty FIP-4 ABI type");
+  }
+  if (t.endsWith("[]")) {
+    return `${canonicalizeFip4Type(t.slice(0, -2))}[]`;
+  }
+  const fixedArr = /^(.*)\[(\d+)\]$/.exec(t);
+  if (fixedArr) {
+    return `${canonicalizeFip4Type(fixedArr[1])}[${fixedArr[2]}]`;
+  }
+  if (t.startsWith("(") && t.endsWith(")")) {
+    let depth = 0;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === "(") depth++;
+      else if (t[i] === ")") {
+        depth--;
+        if (depth < 0) {
+          throw new Error(`Unbalanced parentheses in FIP-4 ABI tuple type: ${raw}`);
+        }
+        if (depth === 0 && i !== t.length - 1) {
+          throw new Error(`Malformed FIP-4 ABI tuple type: ${raw}`);
+        }
+      }
+    }
+    if (depth !== 0) {
+      throw new Error(`Unbalanced parentheses in FIP-4 ABI tuple type: ${raw}`);
+    }
+    const inner = splitTopLevelParams(t.slice(1, -1)).map((p) => canonicalizeFip4Type(p));
+    return `(${inner.join(",")})`;
+  }
+  switch (t) {
+    case "uint8":
+    case "u8":
+      return "u8";
+    case "uint16":
+    case "u16":
+      return "u16";
+    case "uint32":
+    case "u32":
+      return "u32";
+    case "uint64":
+    case "u64":
+      return "u64";
+    case "uint128":
+    case "u128":
+      return "uint128";
+    case "uint":
+    case "uint256":
+    case "u256":
+      return "uint256";
+    case "int8":
+    case "i8":
+      return "i8";
+    case "int16":
+    case "i16":
+      return "i16";
+    case "int32":
+    case "i32":
+      return "i32";
+    case "int64":
+    case "i64":
+      return "i64";
+    case "int128":
+    case "i128":
+      return "int128";
+    case "int":
+    case "int256":
+    case "i256":
+      return "int256";
+    case "address":
+    case "tag32":
+      return "tag32";
+    default:
+      if (t.includes("(") || t.includes(")") || t.includes(",")) {
+        throw new Error(`Malformed FIP-4 ABI type: ${raw}`);
+      }
+      return t;
+  }
+}
+
+function canonicalizeFip4Signature(signature: string): string {
+  const s = signature.trim();
+  const openIdx = s.indexOf("(");
+  if (openIdx <= 0 || !s.endsWith(")")) {
+    throw new Error(`Invalid FIP-4 ABI signature: ${signature}`);
+  }
+  const name = s.slice(0, openIdx).trim();
+  if (!ABI_IDENT_RE.test(name)) {
+    throw new Error(`Invalid FIP-4 ABI method name in signature: ${signature}`);
+  }
+  const rawParams = s.slice(openIdx + 1, -1);
+  const params = splitTopLevelParams(rawParams).map((p) => canonicalizeFip4Type(p));
+  return `${name}(${params.join(",")})`;
+}
+
 function normalizeAbiType(raw: string): string {
   const t = raw.trim();
   if (t === "uint") return "uint256";
@@ -210,7 +356,7 @@ function coerceFixedBytesArg(value: unknown, width: number, typeName: string): U
       return decodeFortAddress(s);
     }
     if (typeName === "tag32" && s.toLowerCase().startsWith("fort1")) {
-      throw new Error("tag32 rejects raw fort1... addresses; pass a 32-byte scoped caller tag or use resolveFrc20RecipientTag()");
+      throw new Error("tag32 rejects raw fort1... addresses; pass a 32-byte contract-scoped caller tag derived via wallet.deriveContractTag(contractAddress)");
     }
     const b = hexToBytes(s);
     if (b.length !== width) throw new Error(`${typeName} must be exactly ${width} bytes (got ${b.length})`);
@@ -232,7 +378,10 @@ export function encodeAbiParam(
 ): Uint8Array {
   const t = normalizeAbiType(rawType);
   if (t.endsWith("[]")) {
-    const inner = t.slice(0, -2);
+    const inner = normalizeAbiType(t.slice(0, -2));
+    if (inner === "string" || inner === "bytes" || inner.endsWith("[]")) {
+      throw new Error(`Unsupported FIP-4 dynamic array element type: ${rawType}`);
+    }
     if (!Array.isArray(value)) throw new TypeError(`Expected array for ${rawType}`);
     if (value.length > 0xffff) throw new RangeError(`FIP-4 array exceeds u16 length (${value.length})`);
     return concatBytes(u16le(value.length), ...value.map((el) => encodeAbiParam(inner, el)));
@@ -298,7 +447,10 @@ export function decodeAbiParam(
 ): { value: unknown; nextOffset: number } {
   const t = normalizeAbiType(rawType);
   if (t.endsWith("[]")) {
-    const inner = t.slice(0, -2);
+    const inner = normalizeAbiType(t.slice(0, -2));
+    if (inner === "string" || inner === "bytes" || inner.endsWith("[]")) {
+      throw new Error(`Unsupported FIP-4 dynamic array element type: ${rawType}`);
+    }
     if (offset + 2 > bytes.length) throw new Error(`truncated FIP-4 ${rawType} length`);
     const count = decodeU16Le(bytes.subarray(offset, offset + 2));
     let cur = offset + 2;
@@ -364,6 +516,43 @@ export function decodeAbiParam(
   }
 }
 
+function normalizeSelectorHex(sel: string): string {
+  const b = hexToBytes(sel);
+  if (b.length !== 4) {
+    throw new Error(`Invalid ABI selector: ${sel}`);
+  }
+  return bytesToHex(b);
+}
+
+function canonicalEntrySignature(e: Fip4AbiEntry): string | null {
+  if (e.signature) {
+    try {
+      return canonicalizeFip4Signature(e.signature);
+    } catch {
+      return null;
+    }
+  }
+  const name = e.name || (e.kind === "constructor" ? "init" : "");
+  if (!ABI_IDENT_RE.test(name)) return null;
+  try {
+    const types = (e.inputs ?? []).map((p) => canonicalizeFip4Type(p.type));
+    return `${name}(${types.join(",")})`;
+  } catch {
+    return null;
+  }
+}
+
+function assertCallableAbiEntry(entry: Fip4AbiEntry): void {
+  if (entry.kind === "event" || entry.kind === "error") {
+    throw new Error(
+      `ABI entry '${entry.signature ?? entry.name}' has non-callable kind '${entry.kind}'`
+    );
+  }
+  if (entry.kind !== "constructor" && !ABI_IDENT_RE.test(entry.name)) {
+    throw new Error(`Invalid FIP-4 ABI method name: '${entry.name}'`);
+  }
+}
+
 function resolveAbiEntry(
   abi: Fip4ContractAbi | readonly Fip4AbiEntry[],
   methodNameOrSig: string,
@@ -377,37 +566,92 @@ function resolveAbiEntry(
   const needle = methodNameOrSig.trim();
 
   let matched = entries.find((e) => e.signature === needle);
+  if (!matched && needle.includes("(")) {
+    const canonicalNeedle = canonicalizeFip4Signature(needle);
+    matched = entries.find((e) => canonicalEntrySignature(e) === canonicalNeedle);
+  }
   if (!matched) {
     const byName = entries.filter(
       (e) => e.name === needle || (needle === "init" && e.kind === "constructor")
     );
-    if (byName.length === 1) {
-      matched = byName[0];
-    } else if (byName.length > 1 && argCount !== undefined) {
-      matched = byName.find((e) => (e.inputs?.length ?? 0) === argCount);
+    const callableByName = byName.filter((e) => e.kind !== "event" && e.kind !== "error");
+    const pool = callableByName.length > 0 ? callableByName : byName;
+    if (pool.length === 1) {
+      matched = pool[0];
+    } else if (pool.length > 1 && argCount !== undefined) {
+      const byCount = pool.filter((e) => (e.inputs?.length ?? 0) === argCount);
+      if (byCount.length === 1) {
+        matched = byCount[0];
+      } else if (byCount.length > 1) {
+        throw new Error(
+          `Ambiguous overloaded ABI method '${methodNameOrSig}' with ${argCount} argument(s); pass full canonical signature`
+        );
+      }
     }
   }
   if (!matched) {
     throw new Error(`ABI method not found: ${methodNameOrSig}`);
   }
-  const isShieldedCircuit = circuits.some(
-    (c) =>
-      (matched!.signature && c.signature === matched!.signature) ||
-      (matched!.selector && c.selector === matched!.selector) ||
-      c.function_name === matched!.name
+  assertCallableAbiEntry(matched);
+
+  const matchedCanonicalSig = canonicalEntrySignature(matched);
+  let matchedSelectorHex: string | null = null;
+  if (matched.kind !== "constructor" && matched.name !== "init" && matchedCanonicalSig) {
+    matchedSelectorHex = bytesToHex(fip4Selector(matchedCanonicalSig));
+  }
+  const sameNameCallables = entries.filter(
+    (e) => e.kind !== "event" && e.kind !== "error" && e.name === matched!.name
   );
+
+  // Overload-safe circuit matching (`Grok SDK-001`):
+  // - If a circuit declares `selector` or `signature`, match ONLY on exact canonical equality
+  //   (NEVER fall back to `function_name` when `selector`/`signature` disagrees!).
+  // - If a legacy circuit entry omits BOTH `selector` and `signature`, NEVER treat an explicit
+  //   `kind: "function"` entry (or any overloaded method) as shielded.
+  const isShieldedCircuit = circuits.some((c) => {
+    if (c.selector !== undefined) {
+      if (!matchedSelectorHex) return false;
+      try {
+        return normalizeSelectorHex(c.selector) === matchedSelectorHex;
+      } catch {
+        return false;
+      }
+    }
+    if (c.signature !== undefined) {
+      if (!matchedCanonicalSig) return false;
+      try {
+        return canonicalizeFip4Signature(c.signature) === matchedCanonicalSig;
+      } catch {
+        return false;
+      }
+    }
+    return (
+      c.function_name === matched!.name &&
+      matched!.kind !== "function" &&
+      sameNameCallables.length === 1
+    );
+  });
   return { entry: matched, isShieldedCircuit };
 }
 
+export interface EncodeCallOptions {
+  /** Explicitly opt into FIP-114 Level 2 4-byte `u32 LE` framing for a trailing `bytes` proof parameter. */
+  isShielded?: boolean;
+}
+
 /**
- * Generic FIP-4 calldata encoder for any `forc` JSON ABI.
- * Automatically applies canonical 4-byte `u32 LE` framing to trailing `zkProof` parameters
- * on FIP-114 Level 2 shielded functions (and `0x00000000` for `init` / constructors).
+ * Generic FIP-4 calldata encoder for any `forc` JSON ABI (`Grok SDK-001`, `SDK-011`).
+ * - Canonicalizes parameter types per FIP-4 (`uint64 -> u64`, `address -> tag32`, etc.).
+ * - Always recomputes the 4-byte SHA3-256 selector from the canonical signature and THROWS
+ *   if an ABI-supplied `selector` or `signature` disagrees (prevents ABI selector spoofing!).
+ * - Applies 4-byte `u32 LE` framing to trailing `bytes` proof parameters ONLY on verified
+ *   shielded functions (`kind === "shielded_function"`, declared in `abi.circuits`, or `opts.isShielded`).
  */
 export function encodeCall(
   abi: Fip4ContractAbi | readonly Fip4AbiEntry[],
   methodNameOrSignature: string,
-  args: readonly unknown[] = []
+  args: readonly unknown[] = [],
+  opts?: EncodeCallOptions
 ): Uint8Array {
   const { entry, isShieldedCircuit } = resolveAbiEntry(abi, methodNameOrSignature, args.length);
   const inputs = entry.inputs ?? [];
@@ -416,30 +660,76 @@ export function encodeCall(
       `Method ${entry.signature ?? entry.name} expects ${inputs.length} argument(s), got ${args.length}`
     );
   }
+  const canonicalTypes = inputs.map((p) => canonicalizeFip4Type(p.type));
+  const isConstructorEntry = entry.kind === "constructor";
+  const isInitName = entry.name === "init";
   let selector: Uint8Array;
-  if (entry.kind === "constructor" || entry.name === "init") {
+  if (isConstructorEntry || isInitName) {
+    if (isConstructorEntry && entry.name && entry.name !== "init" && entry.name !== "constructor") {
+      throw new Error(
+        `ABI constructor entry has non-init method name '${entry.name}' (refusing to force 0x00000000 selector)`
+      );
+    }
+    if (entry.signature) {
+      const canonicalDecl = canonicalizeFip4Signature(entry.signature);
+      const expectedName = entry.name === "constructor" ? "constructor" : "init";
+      const expectedDecl = `${expectedName}(${canonicalTypes.join(",")})`;
+      const expectedInitDecl = `init(${canonicalTypes.join(",")})`;
+      if (canonicalDecl !== expectedDecl && canonicalDecl !== expectedInitDecl) {
+        throw new Error(
+          `ABI constructor signature mismatch: declared '${entry.signature}', canonical '${expectedInitDecl}'`
+        );
+      }
+    }
     selector = INIT_SELECTOR.slice();
-  } else if (entry.selector) {
-    const selBytes = hexToBytes(entry.selector);
-    if (selBytes.length !== 4) throw new Error(`Invalid ABI selector: ${entry.selector}`);
-    selector = selBytes;
+    if (entry.selector) {
+      const selBytes = hexToBytes(entry.selector);
+      if (selBytes.length !== 4) throw new Error(`Invalid ABI selector: ${entry.selector}`);
+      if (bytesToHex(selBytes) !== bytesToHex(INIT_SELECTOR)) {
+        throw new Error(
+          `ABI constructor selector mismatch: declared ${entry.selector}, expected 0x00000000`
+        );
+      }
+    }
   } else {
-    const sig = entry.signature ?? `${entry.name}(${inputs.map((p) => p.type).join(",")})`;
-    selector = fip4Selector(sig);
+    const canonicalSig = `${entry.name}(${canonicalTypes.join(",")})`;
+    if (entry.signature) {
+      const canonicalDecl = canonicalizeFip4Signature(entry.signature);
+      if (canonicalDecl !== canonicalSig) {
+        throw new Error(
+          `ABI signature mismatch for '${entry.name}': declared '${entry.signature}' (canonical '${canonicalDecl}') != inputs '${canonicalSig}'`
+        );
+      }
+    }
+    const recomputed = fip4Selector(canonicalSig);
+    if (entry.selector) {
+      const selBytes = hexToBytes(entry.selector);
+      if (selBytes.length !== 4) throw new Error(`Invalid ABI selector: ${entry.selector}`);
+      if (bytesToHex(selBytes) !== bytesToHex(recomputed)) {
+        throw new Error(
+          `ABI selector mismatch for '${canonicalSig}': declared ${entry.selector}, recomputed 0x${bytesToHex(recomputed)}`
+        );
+      }
+    }
+    selector = recomputed;
   }
+
+  const isShielded =
+    entry.kind === "shielded_function" || isShieldedCircuit || opts?.isShielded === true;
 
   const encodedArgs = inputs.map((param, idx) => {
     const isTrailingZkProof =
       idx === inputs.length - 1 &&
       normalizeAbiType(param.type) === "bytes" &&
-      (param.name === "zkProof" || isShieldedCircuit);
+      isShielded;
     return encodeAbiParam(param.type, args[idx], { isZkProof: isTrailingZkProof });
   });
   return concatBytes(selector, ...encodedArgs);
 }
 
 /**
- * Generic FIP-4 return-value decoder for any `forc` JSON ABI.
+ * Generic FIP-4 return-value decoder for any `forc` JSON ABI (`Grok SDK-001`, `SDK-011`).
+ * Strictly verifies exact byte consumption (rejects trailing garbage bytes).
  * Returns `undefined` for void outputs, the single decoded value for 1 output, or a tuple array for multi-outputs.
  */
 export function decodeResult<T = unknown>(
@@ -450,9 +740,22 @@ export function decodeResult<T = unknown>(
   const { entry } = resolveAbiEntry(abi, methodNameOrSignature);
   const outputs = entry.outputs ?? [];
   const bytes = typeof rawReturnData === "string" ? hexToBytes(rawReturnData) : rawReturnData;
-  if (outputs.length === 0) return undefined as T;
+  if (outputs.length === 0) {
+    if (bytes.length !== 0) {
+      throw new Error(
+        `Unexpected trailing bytes in void FIP-4 return data for ${entry.signature ?? entry.name}: got ${bytes.length} byte(s)`
+      );
+    }
+    return undefined as T;
+  }
   if (outputs.length === 1) {
-    return decodeAbiParam(outputs[0].type, bytes, 0).value as T;
+    const dec = decodeAbiParam(outputs[0].type, bytes, 0);
+    if (dec.nextOffset !== bytes.length) {
+      throw new Error(
+        `Unexpected trailing bytes in FIP-4 return data for ${entry.signature ?? entry.name}: consumed ${dec.nextOffset} of ${bytes.length} byte(s)`
+      );
+    }
+    return dec.value as T;
   }
   const tuple: unknown[] = [];
   let offset = 0;
@@ -460,6 +763,11 @@ export function decodeResult<T = unknown>(
     const dec = decodeAbiParam(out.type, bytes, offset);
     tuple.push(dec.value);
     offset = dec.nextOffset;
+  }
+  if (offset !== bytes.length) {
+    throw new Error(
+      `Unexpected trailing bytes in FIP-4 return data for ${entry.signature ?? entry.name}: consumed ${offset} of ${bytes.length} byte(s)`
+    );
   }
   return tuple as T;
 }

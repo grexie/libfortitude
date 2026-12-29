@@ -60,7 +60,7 @@ export function quoteResourceFee(request: {
   const total = uint(base + uint(request.tip));
   if (total > uint(request.maxTotal)) throw new Error("fee exceeds user maximum");
   return {
-    active: request.chainId === 4314,
+    active: request.chainId === 4314 || request.chainId === 4134,
     model: s.model,
     base,
     tip: request.tip,

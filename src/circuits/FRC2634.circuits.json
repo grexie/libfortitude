@@ -3,8 +3,8 @@
     "function_name": "shieldedPermit",
     "signature": "shieldedPermit(bytes32,bytes32,bytes32,bytes32,u64,bytes32,bytes,bytes)",
     "selector": "0x0eb82553",
-    "verifier_id_hex": "725016f4e961b68d380f2d03bc6c908c30d5d2796185531d18340d357e25bb4c",
-    "descriptor_hex": "46544c324453303108060100d1bf90a73c212260e74f649c3e95a98b91e618c6cb7bbb3a942879cdfc1a4d0e74b185569af919348585c16b843c146b23f13e0f8e8f752d4fb0c207de5d3c0b8b5a074ae9eb8a1cf300ad065cd7c90cbea1d50ac855086f47afab6adeba0d67b76f3a5d867bb42432fb7430e1e36e31f75331659a6cd1073f06514547e72f6777ffb243f2f88938e3d21c5accef7f4c161f79036811db0b71ceb55242fe5a6c8a31bd2575b25a678ed6496cadb25c7018a87f694cdef02315f1af29860b7b0ea608477cf4ae6b7eedb41f54fb7d131d532dbb1a682e010f91f01f1924be42092b69826e1571887c0ac9293ba2d553667946842479cbaf0fc5d644371210c53c8b5ba21c283f094e997e17097bfa5150af8f4a740b35697bcdfb89427e19ba7644ecf503d1e53f2f4f96105df29ea6549b473218791584500eb84738f0cab9782682440b6bf4fe5b59f3970df2fc5f6826cbb41ec981fe7603ff9324a0f8a20ac2ca3e6f6ba0f339ac9b273ffdfdf76c3aea5b43b03faa578b9ca5321e9d5673315f114f5f7e691364d0f2012e577b66756039209fd29512acadf808c80e444931ffac620acbf4411c5b6044893bb306f8d5d06fda4d593a6103d442d843fb727709151a5eec9b712beb0e7ce0aa3c54c667e56cb1b4c66511384f1bdc0619421274541b7f754b29ef62bd45a5a37337f7b6ab60a978fa49c3a1c75df79ef6398598dd68a0e72c5260153f055d7d3476032ea6532c05062411f9e06778fe2f69",
+    "verifier_id_hex": "0ab21aadbd914526dd6d45822a5eb219e6afa63badd0faa56ff2d5baabc2ca87",
+    "descriptor_hex": "46544c324453303108060100e37b473c107497806bc7a736a0006714632d85c219a771ca25bbdb5ebee45e1374b185569af919348585c16b843c146b23f13e0f8e8f752d4fb0c207de5d3c0b8b5a074ae9eb8a1cf300ad065cd7c90cbea1d50ac855086f47afab6adeba0d67b76f3a5d867bb42432fb7430e1e36e31f75331659a6cd1073f06514547e72f6777ffb243f2f88938e3d21c5accef7f4c161f79036811db0b71ceb55242fe5a6c8a31bd2575b25a678ed6496cadb25c7018a87f694cdef02315f1af29860b7b0ea608477cf4ae6b7eedb41f54fb7d131d532dbb1a682e010f91f01f1924be42092b69826e1571887c0ac9293ba2d553667946842479cbaf0fc5d644371210c53c8b5ba21c283f094e997e17097bfa5150af8f4a740b35697bcdfb89427e19ba7644ecf503d1e53f2f4f96105df29ea6549b473218791584500eb84738f0cab9782682440b6bf4fe5b59f3970df2fc5f6826cbb41ec981fe7603ff9324a0f8a20ac2ca3e6f6ba0f339ac9b273ffdfdf76c3aea5b43b03faa578b9ca5321e9d5673315f114f5f7e691364d0f2012e577b66756039209fd29512acadf808c80e444931ffac620acbf4411c5b6044893bb306f8d5d06fda4d593a6103d442d843fb727709151a5eec9b712beb0e7ce0aa3c54c667e56cb1b4c66511384f1bdc0619421274541b7f754b29ef62bd45a5a37337f7b6ab60a978fa49c3a1c75df79ef6398598dd68a0e72c5260153f055d7d3476032ea6532c05062411f9e06778fe2f69",
     "log_rows": 8,
     "proof_weight": 1,
     "num_public_blocks": 6,
@@ -73,7 +73,7 @@
       }
     ],
     "program": {
-      "name": "FRC2634::shieldedPermit",
+      "name": "IFRC2634::shieldedPermit",
       "log_rows": 8,
       "num_public_blocks": 6,
       "num_witness_digests": 2,
@@ -188,8 +188,8 @@
     "function_name": "shieldedConsumePermit",
     "signature": "shieldedConsumePermit(bytes32,bytes32,bytes32,bytes32,u64,bytes32,bytes,bytes)",
     "selector": "0x162ec58b",
-    "verifier_id_hex": "3943f54cdeded19db834f6839a65e3373dfda15ca488203197b1ef0e34a23945",
-    "descriptor_hex": "46544c324453303109060200189f4cd7d585a466ef854411909692b351edff4478bd6462caec2ec2c4347b79559c247bd6589341a0a3032be5700e02564f0229a3297d7ea930924c6998414191e81e2395df48317bf0ff4036e318362a69cd09462bdf5f575a2e296f806b4a08cfc379449e2c7e0aee2771ee9e450114a6c965acede25e8c0c3153920b25067232520ddc30345ce882c23d84470d07c5d0a00582133f15dbc25d742be48f0019a5fb64460153599d1cdd74a84aa020f9c2013798cd5c227cbf4c6c18ea882671daf63ba29f11320e99841c75ee6814cdaf095ea618e870227e2969780f3e45de0336780969233413dfc0389b1492061f0f4d7a029340037c9cc94ab1ea9d6309229538ab74221e2a42e70747444e01908db86e1a34e4616055304275906176fab1704a062b0d4ad3f6ea554d55d0791e89de014a277435ea377724d362780c9a75002b829c3b37b66b870d6275e2052b3edf74e95d5232dfd32220c6e49755d47ca4326f39425a8191fd789c990d2b15259e457f84c65fe301cb7eeb364211facb7e6eeae6e1105f398c5eb1cfc72f5cba886d8902497807ddc34f472d1331389f605604d2567e350b7a5cfb8292214fc8d44e7adca93fa48ff9785251ec31f05c582048f5e907edfc8f5e5d53a11e0ddea545f44cb128c4d56b07ecda632c8ff683784495031b3f09e845141a460c6e615e3d0d6ecc17695d3c359a603047cd3e566bce4bee729c562e7e0f1392350b8b8001a8d4db6d98f27251a7090b42",
+    "verifier_id_hex": "699bf78573f50855c80d78788f2dc6e18e680ccf87ed7a3936da6cc20448d40c",
+    "descriptor_hex": "46544c324453303109060200ef71f9e919f90ef774452ebd6fe43ecc2b1e148a99223989b018d83f5942a2f460881a613137b111cd8efd638101135ba981a37aa1c5d0363fd64566975afa0d857b3a50fa3fd95aab21f72643b4f323370f42764bc7f25336711725641e686f7abae977282b5673dcca6e3a971533146109e8571d40a735588b6d561c372236d04b1e69f68d5a30064f95569967db3deb0ce92f78e5a065f0db99411080ad46d1321f5432c5fa0432df3745d9b8f76b43f09366df57951d60d3c4220219195184d9f524baf3582fb955424b7f23311c3bc1db5f4f6fd521f03e7e10e819cc15f39380165780443b66b97262aef6b57e7e1f23428dc5d633e2e81b042d6e8c296181b00a325b6801121a4d21b3ea4e07bf4ba61d2b369324320a405905c4dd328b24fa3f9c56240575198f104e82d96af5dc2b3de025117a8a4bc223e5a946300044df4ef6eff847c3b4a70d40ffc548ab614d6287c90e3acb71cc10f8ca6653cd1fff5081e0c6155bdbf23f420d6d12ad5b973f142d4d5f7054eb6e456fd324373d0b700210f22c5d8b940b65ac0f3238f928216b26f00fa84113581dabba72b0556e424f945f69762e7a3fd85da72600910b7b30bbda3f320db0512925f77b7c0ec2135ec6ea331fe8ff42676bca29ecf6b56f26046c762944b0318fee2b74b5eddd588f78402caed0ed4e94315e3fe6f2ef5fcccf045f2e6bf976f050e90276cade2af754375cf1ea5d132c59ef47cb824f7c8311af31f142c72d231aed1f",
     "log_rows": 9,
     "proof_weight": 2,
     "num_public_blocks": 6,
@@ -227,27 +227,27 @@
     ],
     "private_bindings": [
       {
-        "InitReg": {
+        "WitnessDigest": {
           "name": "spenderSk",
-          "reg_idx": 0
+          "witness_idx": 0
         }
       },
       {
         "InitReg": {
           "name": "ownerCommit",
-          "reg_idx": 1
+          "reg_idx": 0
         }
       },
       {
         "InitReg": {
           "name": "permitSalt",
-          "reg_idx": 2
+          "reg_idx": 1
         }
       },
       {
         "WitnessDigest": {
           "name": "spendBlind",
-          "witness_idx": 0
+          "witness_idx": 1
         }
       },
       {
@@ -294,10 +294,10 @@
       }
     ],
     "program": {
-      "name": "FRC2634::shieldedConsumePermit",
+      "name": "IFRC2634::shieldedConsumePermit",
       "log_rows": 9,
       "num_public_blocks": 6,
-      "num_witness_digests": 1,
+      "num_witness_digests": 2,
       "num_merkle_paths": 1,
       "ops": [
         {
@@ -305,10 +305,10 @@
             "dom": 1179910401,
             "inputs": [
               {
-                "Reg": 0
+                "Witness": 0
               }
             ],
-            "out_reg": 3,
+            "out_reg": 2,
             "bind_pub": null,
             "bind_pub_if_active": null
           }
@@ -318,13 +318,13 @@
             "dom": 1179919873,
             "inputs": [
               {
-                "Reg": 3
+                "Reg": 2
               },
               {
-                "Reg": 2
+                "Reg": 1
               }
             ],
-            "out_reg": 4,
+            "out_reg": 3,
             "bind_pub": null,
             "bind_pub_if_active": null
           }
@@ -337,10 +337,10 @@
                 "Pub": 0
               },
               {
-                "Reg": 1
+                "Reg": 0
               },
               {
-                "Reg": 4
+                "Reg": 3
               },
               {
                 "Val": 0
@@ -349,10 +349,10 @@
                 "Val": 3
               },
               {
-                "Reg": 2
+                "Reg": 1
               }
             ],
-            "out_reg": 3,
+            "out_reg": 2,
             "bind_pub": null,
             "bind_pub_if_active": null
           }
@@ -365,10 +365,10 @@
                 "Pub": 0
               },
               {
-                "Reg": 0
+                "Reg": 2
               },
               {
-                "Reg": 3
+                "Reg": 1
               }
             ],
             "out_reg": null,
@@ -379,7 +379,7 @@
         {
           "MerklePath": {
             "leaf": {
-              "Reg": 3
+              "Reg": 2
             },
             "path_idx": 0,
             "depth": 20,
@@ -396,13 +396,13 @@
                 "Pub": 0
               },
               {
-                "Reg": 1
+                "Reg": 0
               },
               {
                 "Val": 1
               },
               {
-                "Witness": 0
+                "Witness": 1
               }
             ],
             "out_reg": null,
@@ -454,6 +454,183 @@
           "Move": {
             "src": {
               "Pub": 5
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        }
+      ]
+    }
+  },
+  {
+    "function_name": "shieldedRevokePermit",
+    "signature": "shieldedRevokePermit(bytes32,bytes32,bytes32,bytes32,bytes)",
+    "selector": "0x4af3b89d",
+    "verifier_id_hex": "de7bd72b8710516028cba2ae34ed6857b0f0907396f289cd7199c36d8fb90710",
+    "descriptor_hex": "46544c32445330310804010093fea810c06b1ddcbd88bf64d9d22b9ecfcc108ee910b169d55f51d74c33e6cfdf271e200c939176f6b55138e9cda5630e21ca128edb3736930dda33cf325a049daaac641c7b7d2745de7b643ecc822859cc135fe606264fa46f665a07c80e1c5a76de48ce706459bdef95310005185e2323624522a26d1b60e4cd1083604d1a4863ce7392c70e0e7ce34973293fa602db74b272bd67df63c010e42ee73e0b43131b210f960e08443ac5bd0793e88275d86aa50e6147775ba265362d112e6a21c332d61833b23755dbc02f36475ddc375720116aa5caaf3c88d15f4b5eaa3e376fea302e40d20501a5c5520930cb5048b8fbbd42eed08e3794aa111461fba40e1b851e7740743b61da033c5bf9fbe43fec241429df1d2531f3f79130bfe076156ee943159332ab42f3fc4f18611be538d1b64f44f4c3aa5778f5436a4654167c0bda713cc3d5b96a88d20664626f425beeb82b44583b7e7103b08075e883031b76d6bf6779a7bb63a0cc1801fcb13a786b871235e9749b7df0fc3d3ad052a156797b6f3b0ee49d559ec6da2c4feffb3c279d530230a4537452b9344f8a7df434df867f403818fd330c478a326c36706705e7b104d2012a681a607d31c0c71f3c296da20343bce16265f5640bf019cc6766fe15766c750322438d4e70d8363a56ecbe8d16b0157a7640047d5458c95b706788282067f4a727d1c4677ce37b516d2112567eb14c9349bd313a77768a6077c59a5e17d0c49605c82d6477e5e9fa08",
+    "log_rows": 8,
+    "proof_weight": 1,
+    "num_public_blocks": 4,
+    "public_bindings": [
+      {
+        "CanonicalDigest": {
+          "param_name": "domainSep"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "revokeNf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "anchorRoot"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "auxHash"
+        }
+      }
+    ],
+    "private_bindings": [
+      {
+        "WitnessDigest": {
+          "name": "ownerSk",
+          "witness_idx": 0
+        }
+      },
+      {
+        "InitReg": {
+          "name": "permitSalt",
+          "reg_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "spenderCommit",
+          "witness_idx": 1
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "valueCap",
+          "val_idx": 0
+        }
+      },
+      {
+        "Uint128Val": {
+          "name": "deadlineHeight",
+          "val_idx": 1
+        }
+      },
+      {
+        "MerklePath20": {
+          "name": "permitPath",
+          "path_idx": 0
+        }
+      }
+    ],
+    "program": {
+      "name": "IFRC2634Revocable::shieldedRevokePermit",
+      "log_rows": 8,
+      "num_public_blocks": 4,
+      "num_witness_digests": 2,
+      "num_merkle_paths": 1,
+      "ops": [
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179910401,
+            "inputs": [
+              {
+                "Witness": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179923457,
+            "inputs": [
+              {
+                "Reg": 1
+              },
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 2,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179919874,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 2
+              },
+              {
+                "Witness": 1
+              },
+              {
+                "Val": 0
+              },
+              {
+                "Val": 1
+              },
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": 1,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Poseidon2Sponge": {
+            "dom": 1179919876,
+            "inputs": [
+              {
+                "Pub": 0
+              },
+              {
+                "Reg": 1
+              },
+              {
+                "Reg": 0
+              }
+            ],
+            "out_reg": null,
+            "bind_pub": 1,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "MerklePath": {
+            "leaf": {
+              "Reg": 1
+            },
+            "path_idx": 0,
+            "depth": 20,
+            "out_reg": null,
+            "bind_pub": 2,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 3
             },
             "out_reg": null,
             "bind_pub": null,

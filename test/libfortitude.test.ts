@@ -69,6 +69,8 @@ import {
   FRC734_INTERFACE_ID,
   FRC3455_INTERFACE_ID,
   FRC2634_INTERFACE_ID,
+  FRC2634_REVOCABLE_INTERFACE_ID,
+  FRC2634_SCOPED_PERMIT_INTERFACE_ID,
   FRC4634_INTERFACE_ID,
   ShieldedMapTree,
   computeFrcDomainSeparator,
@@ -129,8 +131,11 @@ import {
   FRC20_INTERFACE_ID,
   frc20BalanceStorageKeyHex,
   getWalletShieldedAddress,
+  legacyPreDaoTreasuryRecipient,
+  type LegacyPreDaoTreasury,
   mainnetTreasuryRecipient,
   type MainnetTreasury,
+  treasuryPoolDestination,
   getWalletShieldedContractTag,
   hashPublicTxBody,
   i256le,
@@ -219,12 +224,17 @@ test("WebAuthnPrfWallet v1 derivation, v3 sender-bound tx IDs, 18-decimal BigInt
     )
   );
 
-  // [P1-08] + [LIB-M02] zeroize() wipes active TypedArray secret buffers and blocks subsequent use
+  // [P1-08] + [LIB-M02] + [SDK-009] zeroize() wipes active TypedArray secret buffers and blocks ALL subsequent access
+  assert.equal(w2.identity.seed, undefined);
+  const w2SkRef = w2.identity.secretKey;
+  const w2SpendRef = w2.spendKey;
   w2.zeroize();
   assert.equal(w2.zeroized, true);
-  assert.ok(w2.identity.seed.every((b) => b === 0));
-  assert.ok(w2.identity.secretKey.every((b) => b === 0));
-  assert.ok(w2.spendKey.every((b) => b === 0));
+  assert.ok(w2SkRef.every((b) => b === 0));
+  assert.ok(w2SpendRef.every((b) => b === 0));
+  assert.throws(() => w2.identity, /zeroized/);
+  assert.throws(() => w2.viewing, /zeroized/);
+  assert.throws(() => w2.spendKey, /zeroized/);
   assert.throws(() => w2.signPublicTx(sharedBody), /zeroized/);
   assert.throws(() => w2.shieldedPaymentAddress, /zeroized/);
   assert.throws(() => w2.deriveContractTag(wAcct1.address), /zeroized/);
@@ -255,14 +265,21 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
   const sup = encodeSupportsInterface(FRC20_INTERFACE_ID);
   assert.equal(bytesToHex(sup), "80ada41bb03c3088");
 
-  // [P1-09] parseTag32 MUST reject raw fort1... addresses; explicit contract-scoped helper succeeds!
+  // [P1-09] + [FRC-003] parseTag32 AND default resolveFrc20RecipientTag/encodeFrc20TransferToAddress
+  // MUST reject raw fort1... addresses unless legacy pre-V5 opt-in is explicitly supplied!
   const mockWallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x11), 0);
   const contractAddr = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x22), 0).address;
   assert.throws(() => parseTag32(mockWallet.address), /parseTag32 rejects raw fort1/);
-  const scopedTag = resolveFrc20RecipientTag(mockWallet.address, contractAddr);
+  assert.throws(() => resolveFrc20RecipientTag(mockWallet.address, contractAddr), /rejects fort1/);
+  assert.throws(() => encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n), /rejects fort1/);
+  const scopedTag = resolveFrc20RecipientTag(mockWallet.address, contractAddr, {
+    allowLegacyPublicAccount: true,
+  });
   assert.equal(scopedTag.length, 32);
   assert.notEqual(bytesToHex(scopedTag), bytesToHex(mockWallet.identity.addressBytes));
-  const addrXfer = encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n);
+  const addrXfer = encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n, {
+    allowLegacyPublicAccount: true,
+  });
   assert.equal(addrXfer.length, 68);
   assert.equal(bytesToHex(addrXfer.slice(4, 36)), bytesToHex(scopedTag));
 
@@ -355,6 +372,7 @@ test("v0.5.0 P1/06: explicit expectedChainId (4314), txHash matching, and out_of
   };
   const wrongChain = await verifyReceiptDetailed(fakeRpc, dummyReceipt, cert4079, {
     expectedChainId: 4314,
+    expectedTxHashHex: "11".repeat(32),
   });
   assert.equal(wrongChain.status, "chain_mismatch");
 
@@ -365,8 +383,8 @@ test("v0.5.0 P1/06: explicit expectedChainId (4314), txHash matching, and out_of
   assert.equal(wrongHash.status, "tx_hash_mismatch");
 });
 
-test("[A14] mainnet treasury roles map to distinct canonical KoalaBear forts2: recipients", () => {
-  const expected: Record<MainnetTreasury, string> = {
+test("[A14 + MONETARY-012] mainnet treasury roles map to canonical FIP-101/FIP-116 destinations & historical pre-DAO pins", () => {
+  const expectedPreDao: Record<LegacyPreDaoTreasury, string> = {
     grexie_treasury: "fort1g4cksmed4xdl9hlzegpa7c5ns6lwq2cw7qtqe8mcdxytlg8r5nystpsduq",
     ecosystem_grants: "fort1n3m39th689j2hwpzl7glwh7f9p89qlddd8wd9dtxgg7j3txzamksscxgv5",
     community_adoption: "fort10jjjvpducauh95kc4aqyugddu7w9qssth5ux2792hyg7jysjg48s9qlpjf",
@@ -374,21 +392,35 @@ test("[A14] mainnet treasury roles map to distinct canonical KoalaBear forts2: r
   };
   const spends = new Set<string>();
   const views = new Set<string>();
-  for (const role of Object.keys(expected) as MainnetTreasury[]) {
-    const recipient = mainnetTreasuryRecipient(role);
-    assert.equal(recipient.display_id, expected[role]);
+  for (const role of Object.keys(expectedPreDao) as LegacyPreDaoTreasury[]) {
+    const legacy = legacyPreDaoTreasuryRecipient(role);
+    const recipient = legacy.recipient;
+    assert.equal(recipient.display_id, expectedPreDao[role]);
     // Canonical KoalaBear FIP-101 pins MUST pass strict KoalaBear validation & forts2: round-trip!
-    assert.deepEqual(validateKoalaTreasuryRecipient(role), recipient);
+    assert.deepEqual(validateKoalaTreasuryRecipient(recipient), recipient);
     const text = encodeShieldedAddressV2(recipient);
     assert.match(text, /^forts2:[A-Za-z0-9_-]{1627}$/);
     assert.deepEqual(decodeShieldedAddress(text), recipient);
     spends.add(bytesToHex(Uint8Array.from(recipient.spend_pk)));
     views.add(bytesToHex(Uint8Array.from(recipient.viewing_ek)));
     recipient.spend_pk.fill(0);
-    assert.equal(encodeShieldedAddressV2(mainnetTreasuryRecipient(role)), text);
+    assert.equal(encodeShieldedAddressV2(legacyPreDaoTreasuryRecipient(role).recipient), text);
   }
   assert.equal(spends.size, 4);
   assert.equal(views.size, 4);
+  // Active mainnet shielded recipient is grexie_treasury; DAO-governed roles reject unless explicit pre-DAO opt-in
+  const grexieActive = mainnetTreasuryRecipient("grexie_treasury");
+  assert.equal(grexieActive.display_id, expectedPreDao.grexie_treasury);
+  assert.throws(() => mainnetTreasuryRecipient("ecosystem_grants"), /Fortitude Grants DAO/);
+  assert.throws(() => mainnetTreasuryRecipient("sponsored_transactions"), /Fortitude Grants DAO/);
+  assert.equal(
+    treasuryPoolDestination(4134, "grexie_treasury").beneficiaryKind,
+    "shielded_wallet"
+  );
+  assert.equal(
+    treasuryPoolDestination(4134, "sponsored_transactions").beneficiaryKind,
+    "grants_dao_pool"
+  );
   for (const unknown of ["validator_rewards", "__proto__", "constructor", ["grexie_treasury"]]) {
     assert.throws(() => mainnetTreasuryRecipient(unknown as MainnetTreasury), /unknown FIP-101/);
   }
@@ -741,16 +773,17 @@ test("[R11 A05 + A08 + A11 + A14] Independent TypeScript cross-implementation co
     ],
   };
   const roster = [s0.validator, s1.validator, s2.validator];
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, validArchResp).ok, true);
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, provider: providers[6] }).ok, false);
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, shardIndex: 8 }).ok, false);
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, sectorOffset: 1n }).ok, false);
+  const v1Pins = { expectedManifestStorageKey: regKey };
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, validArchResp, v1Pins).ok, true);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, { ...validArchResp, provider: providers[6] }, v1Pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, { ...validArchResp, shardIndex: 8 }, v1Pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, { ...validArchResp, sectorOffset: 1n }, v1Pins).ok, false);
   const badRange = shard7.slice(5000, 9000);
   badRange[0] ^= 1;
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, requestedBytes: badRange }).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, { ...validArchResp, requestedBytes: badRange }, v1Pins).ok, false);
   const badMan = manifestBody.slice();
   badMan[40] ^= 0xff;
-  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 2, cert, { ...validArchResp, manifestBody: badMan }).ok, false);
+  assert.equal(verifyCertifiedArchiveRange(roster, Number(chainId), genesis, 3, cert, { ...validArchResp, manifestBody: badMan }, v1Pins).ok, false);
 
   // [A14] Vesting boundary parity (epochs 2,190 and 87,600, duplicate release prevention)
   const QUARTER = 2190n;
@@ -1123,12 +1156,14 @@ test("v0.4.5 FIP-108/113 two-level non-circular fresh-client verifier (A11)", as
     ],
   };
   const pins = { expectedRegistryAddress: regAddr, expectedManifestStorageKey: storageKey };
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, pins).ok, true);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, resp, pins).ok, true);
+  // Sub-BFT minQuorum (2 of 3 < strictBftQuorum(3)=3) MUST fail closed ([SDK-006])
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, pins).ok, false);
   // Missing or mismatched expectedRegistryAddress MUST fail closed ([LIB-H08])
   // @ts-expect-error testing untyped omission
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, undefined).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, resp, undefined).ok, false);
   assert.equal(
-    verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, {
+    verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, resp, {
       expectedRegistryAddress: fill32(0x99),
       expectedManifestStorageKey: storageKey,
     }).ok,
@@ -1136,18 +1171,18 @@ test("v0.4.5 FIP-108/113 two-level non-circular fresh-client verifier (A11)", as
   );
   // Omitted expectedManifestStorageKey MUST fail closed ([LIB-03])
   // @ts-expect-error testing untyped omission
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, resp, { expectedRegistryAddress: regAddr }).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, resp, { expectedRegistryAddress: regAddr }).ok, false);
   // Circular manifest (segCkptH === certReg.height = 6) MUST be rejected
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, manifestBody: mkManifest(5n, 6n) }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, manifestBody: mkManifest(5n, 6n) }, pins).ok, false);
   // Bad provider/shard/offset/bytes/storageRoot/accountCommitment all rejected
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, provider: providers[6] }, pins).ok, false);
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, shardIndex: 8 }, pins).ok, false);
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, sectorOffset: 1n }, pins).ok, false);
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, registryAccountNonce: 1n }, pins).ok, false);
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, registryAccountStorageRoot: fill32(0xff) }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, provider: providers[6] }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, shardIndex: 8 }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, sectorOffset: 1n }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, registryAccountNonce: 1n }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, registryAccountStorageRoot: fill32(0xff) }, pins).ok, false);
   const badBytes = shards[7].slice(5000, 9000);
   badBytes[10] ^= 1;
-  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 2, certReg, { ...resp, requestedBytes: badBytes }, pins).ok, false);
+  assert.equal(verifyCertifiedArchiveRangeTwoLevel(roster, 4080, genesis, 3, certReg, { ...resp, requestedBytes: badBytes }, pins).ok, false);
 });
 
 test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)", async () => {
@@ -1168,7 +1203,8 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
   for (const s of e1.seats) assert.ok(s.weight * 10n <= e1.denominator);
   assert.equal(maxChurnSeats(12), 1);
 
-  const client = new Fip109LightClient(e1);
+  const a13ChainCtx = { chainId: 4314n, genesisHash: defaultGenesisHash(4314) };
+  const client = new Fip109LightClient(e1, a13ChainCtx);
   const stateRoot = sha3_256(new TextEncoder().encode("fort:v045:a13:state"));
 
   // 2-seat churn (> max(1, floor(12/10)) = 1) MUST fail and freeze Epoch 1!
@@ -1177,7 +1213,15 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     { provider: kps[12].provider, pubkey: kps[12].pubkey, weight: 850n },
     { provider: kps[13].provider, pubkey: kps[13].pubkey, weight: 850n },
   ]);
-  const dBad = computeHandoverDigest(e1.root, e2BadChurn.root, e2BadChurn.denominator, 100n, stateRoot);
+  const dBad = computeHandoverDigestChainBound(
+    a13ChainCtx.chainId,
+    a13ChainCtx.genesisHash,
+    e1.root,
+    e2BadChurn.root,
+    e2BadChurn.denominator,
+    100n,
+    stateRoot
+  );
   const sigsFull = e1.seats.slice(0, 9).map((s) => ({
     provider: s.provider,
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dBad),
@@ -1199,7 +1243,15 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     { provider: kps[12].provider, pubkey: kps[12].pubkey, weight: 850n },
   ]);
   assert.equal(e2.body.length, 500);
-  const dOk = computeHandoverDigest(e1.root, e2.root, e2.denominator, 100n, stateRoot);
+  const dOk = computeHandoverDigestChainBound(
+    a13ChainCtx.chainId,
+    a13ChainCtx.genesisHash,
+    e1.root,
+    e2.root,
+    e2.denominator,
+    100n,
+    stateRoot
+  );
   // Stalled handover (<= 2/3 weight, 7 of 12) keeps Epoch 1 active
   const sigs7 = e1.seats.slice(0, 7).map((s) => ({
     provider: s.provider,
@@ -1560,10 +1612,19 @@ test("[v0.5.1 LIB-H08] Fip109LightClient rejects body mismatch, pubkey swap, dup
   // Symmetric churn catches mass removals (12 -> 10 drops 2 seats, adds 0)
   assert.equal(countChurnChanges(baseCands, baseCands.slice(0, 10)), 2);
 
-  const client = new Fip109LightClient(dupSnap);
+  const h08ChainCtx = { chainId: 4314n, genesisHash: defaultGenesisHash(4314) };
+  const client = new Fip109LightClient(dupSnap, h08ChainCtx);
   const stateRoot = sha3_256(new TextEncoder().encode("fort:v051:h08:state"));
   const signHandover = (next: ReturnType<typeof selectCappedCommittee>) => {
-    const d = computeHandoverDigest(dupSnap.root, next.root, next.denominator, 200n, stateRoot);
+    const d = computeHandoverDigestChainBound(
+      h08ChainCtx.chainId,
+      h08ChainCtx.genesisHash,
+      dupSnap.root,
+      next.root,
+      next.denominator,
+      200n,
+      stateRoot
+    );
     return dupSnap.seats.slice(0, 9).map((s) => ({
       provider: s.provider,
       signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, d),
@@ -1913,24 +1974,28 @@ test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bi
     1n,
     kps12.map((k) => ({ provider: k.addressBytes, pubkey: k.publicKey, weight: 1000n }))
   );
+  const testCtx = { chainId: 4314n, genesisHash: fill32(7) };
   assert.throws(
-    () => new Fip109LightClient({ ...snap12, denominator: 0n }),
+    () => new Fip109LightClient({ ...snap12, denominator: 0n }, testCtx),
     /denominator/
   );
   assert.throws(
-    () => new Fip109LightClient({ ...snap12, seats: snap12.seats.slice(0, 9) }),
+    () => new Fip109LightClient({ ...snap12, seats: snap12.seats.slice(0, 9) }, testCtx),
     /fewer than 10/
   );
   assert.throws(
     () =>
-      new Fip109LightClient({
-        ...snap12,
-        seats: snap12.seats.map((s, idx) => (idx === 0 ? { ...s, pubkey: kps12[1].publicKey } : s)),
-      }),
+      new Fip109LightClient(
+        {
+          ...snap12,
+          seats: snap12.seats.map((s, idx) => (idx === 0 ? { ...s, pubkey: kps12[1].publicKey } : s)),
+        },
+        testCtx
+      ),
     /pubkey/
   );
   const badRootSnap = { ...snap12, root: fill32(0xee) };
-  assert.throws(() => new Fip109LightClient(badRootSnap), /root/);
+  assert.throws(() => new Fip109LightClient(badRootSnap, testCtx), /root/);
 
   // LIB-03: verifySmtProof enforces depth <= 256 and exact MSB-first keyHash bit direction
   const kh = smtKeyHash(new TextEncoder().encode("test-key"));
@@ -2064,7 +2129,8 @@ test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bi
       deployed_contract: null,
       output: [],
     },
-    {} as FinalityCertificateJson
+    {} as FinalityCertificateJson,
+    { expectedChainId: 4314, expectedTxHashHex: "01".repeat(32) }
   );
   assert.equal(badHRes.status, "invalid");
 
@@ -2195,7 +2261,9 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
   assert.equal("0x" + bytesToHex(FRC734_INTERFACE_ID), "0x08239655");
   assert.equal("0x" + bytesToHex(FRC3455_INTERFACE_ID), "0x3460c4e6");
   assert.equal("0x" + bytesToHex(FRC2634_INTERFACE_ID), "0xccd20671");
-  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0x9d48c77a");
+  assert.equal("0x" + bytesToHex(FRC2634_REVOCABLE_INTERFACE_ID), "0x32342f83");
+  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x797eaa0c");
+  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xd01e70db");
 
   await initFortZk();
   // Verify `[HIGH-06]` parity: deriveFrcOwnerPk(deriveFrcKoalaSpendSk(raw)) === zkDeriveSpendPk(raw)!
@@ -2294,13 +2362,13 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
 test("v0.5.4 integrator helpers: buildShieldedDeployTx, encodeFrc4634Init Bech32m, bundled standard circuits & contracts", async () => {
   await initFortZk();
 
-  // 1. Bundled standard FRC circuit descriptors cover all 5 private standards (19 circuits total)
+  // 1. Bundled standard FRC circuit descriptors cover all 6 private standards (21 circuits total)
   assert.equal(FRC34_CIRCUITS.length, 5);
   assert.equal(FRC734_CIRCUITS.length, 3);
   assert.equal(FRC3455_CIRCUITS.length, 4);
-  assert.equal(FRC2634_CIRCUITS.length, 2);
+  assert.equal(FRC2634_CIRCUITS.length, 3);
   assert.equal(FRC4634_CIRCUITS.length, 5);
-  assert.equal(Object.keys(STANDARD_FRC_CIRCUITS).length, 5);
+  assert.equal(Object.keys(STANDARD_FRC_CIRCUITS).length, 6);
   const bundledMint = getStandardFrcCircuit("FRC34", "shieldedMint");
   const fixtureMint = JSON.parse(
     fs.readFileSync(path.resolve(process.cwd(), "test/frc34-mint-circuit.json"), "utf8")

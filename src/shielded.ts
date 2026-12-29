@@ -20,7 +20,7 @@ import {
   decodeFortAddress,
   decodeU128Le,
   deriveContractAddress,
-  deriveFortAddress,
+  deriveShieldedDisplayId,
   encodeFortAddress,
   FortKeypair,
   hexToBytes,
@@ -33,7 +33,11 @@ import {
   u64le,
   verifyMlDsa65,
 } from "./crypto.js";
-import type { ShieldedPaymentAddress, WebAuthnPrfWallet } from "./webauthn-prf.js";
+import type {
+  ShieldedPaymentAddress,
+  ShieldedPaymentAddressWire,
+  WebAuthnPrfWallet,
+} from "./webauthn-prf.js";
 
 export const NATIVE_FORT_ASSET_ID = new Uint8Array(32);
 export const FIXED_NOTE_PLAINTEXT_LEN = 16 + 32 + 32 + 64; // 144 bytes
@@ -89,7 +93,7 @@ export const CALLER_TAG_AUTH_L2_PROGRAM = {
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "571a42f072c5ffaf3dae1c9ad2118d2d467651121d75eaca3908fb322548bdda";
+  "bc71ac6d9cccfc0d164343a2e22147599f7ed914cbef0d213f78a166ec65961b";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -118,6 +122,15 @@ export interface ShieldedNoteRecord {
 export interface NoteMerklePath {
   leaf_index: number;
   siblings: Array<[boolean, number[]]>;
+}
+
+/**
+ * Wire-format `NoteMerklePath` returned by raw `/note-path/:i` RPC endpoints where each sibling
+ * may be a `"0x..."` hex string, `Uint8Array`, or `number[]` (`SDK-004`).
+ */
+export interface NoteMerklePathWire {
+  leaf_index: number;
+  siblings: Array<[boolean, number[] | Uint8Array | string]>;
 }
 
 export interface ShieldedNote {
@@ -201,6 +214,15 @@ function randomBytes32(): Uint8Array {
   if (typeof globalThis.crypto?.getRandomValues === "function") {
     globalThis.crypto.getRandomValues(b);
     return b;
+  }
+  throw new Error("crypto.getRandomValues is unavailable in this environment");
+}
+
+function randomBit(): boolean {
+  const b = new Uint8Array(1);
+  if (typeof globalThis.crypto?.getRandomValues === "function") {
+    globalThis.crypto.getRandomValues(b);
+    return (b[0] & 1) === 1;
   }
   throw new Error("crypto.getRandomValues is unavailable in this environment");
 }
@@ -301,6 +323,23 @@ export async function initFortZk(
 
 export function isFortZkReady(): boolean {
   return zkExports !== null;
+}
+
+/**
+ * Zeroizes the entire `fort_zk.wasm` linear memory buffer and releases the instantiated module (`SDK-009`).
+ * Call on wallet lock to ensure no residual witness/spend-key bytes remain in the WASM heap.
+ * Subsequent ZK operations require calling `await initFortZk()` again.
+ */
+export function resetFortZk(): void {
+  if (zkExports) {
+    try {
+      new Uint8Array(zkExports.memory.buffer).fill(0);
+    } catch {
+      // Ignore if memory buffer is detached.
+    }
+  }
+  zkExports = null;
+  zkInitPromise = null;
 }
 
 function callZkJson(
@@ -485,6 +524,25 @@ export interface Fip114L2ProveRequest {
   merkle_paths: Array<Array<[boolean, string]>>;
   public_blocks_hex: string[];
   zk_blinding_seed_hex?: string;
+  /** Optional `ZK-010` `FTL2PF02`/`FTL2ST02` chain ID (must be paired with `contract_address_hex` or `contractAddress`). */
+  chain_id?: number;
+  /** Optional `ZK-010` `FTL2PF02`/`FTL2ST02` 32B contract address hex. */
+  contract_address_hex?: string;
+  /** Ergonomic alias for `chain_id` (`number | bigint`, paired with `contractAddress`). */
+  chainId?: number | bigint;
+  /** Ergonomic alias for `contract_address_hex` (`fort1...` Bech32m, 64-char hex, or 32B `Uint8Array`). */
+  contractAddress?: string | Uint8Array;
+}
+
+export interface Fip114L2VerifyOptions {
+  /** Expected `ZK-010` `FTL2PF02`/`FTL2ST02` chain ID (must be paired with `contractAddress`). */
+  chainId?: number | bigint;
+  /** Expected `ZK-010` `FTL2PF02`/`FTL2ST02` contract address (`fort1...`, 64-char hex, or 32B `Uint8Array`). */
+  contractAddress?: string | Uint8Array;
+  /** Wire alias for `chainId`. */
+  chain_id?: number | bigint;
+  /** Wire alias for `contractAddress`. */
+  contract_address_hex?: string | Uint8Array;
 }
 
 export interface Fip114L2ProveResult {
@@ -495,14 +553,69 @@ export interface Fip114L2ProveResult {
   statementEnvelope: Uint8Array;
 }
 
-/** Generates a real blinded Plonky3 KoalaBear + Poseidon2-16 FIP-114 Level 2 ZK-STARK proof in Wasm. */
+function normalizeL2DomainBinding(
+  rawChainId: number | bigint | undefined,
+  rawContractAddr: string | Uint8Array | undefined,
+  label: string
+): { chain_id: number; contract_address_hex: string } | null {
+  if (rawChainId === undefined && rawContractAddr === undefined) {
+    return null;
+  }
+  if (rawChainId === undefined || rawContractAddr === undefined) {
+    throw new Error(
+      `${label} must specify both chainId and contractAddress (for FTL2PF02/FTL2ST02), or neither`
+    );
+  }
+  let cidNum: number;
+  if (typeof rawChainId === "bigint") {
+    if (rawChainId < 0n || rawChainId > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new RangeError(`${label} chainId out of safe u64 range: ${rawChainId}`);
+    }
+    cidNum = Number(rawChainId);
+  } else if (typeof rawChainId === "number") {
+    if (!Number.isSafeInteger(rawChainId) || rawChainId < 0) {
+      throw new RangeError(`${label} chainId must be a non-negative safe integer (got ${rawChainId})`);
+    }
+    cidNum = rawChainId;
+  } else {
+    throw new TypeError(`${label} chainId must be a number or bigint`);
+  }
+  let addrBytes: Uint8Array;
+  if (rawContractAddr instanceof Uint8Array) {
+    addrBytes = rawContractAddr;
+  } else if (typeof rawContractAddr === "string") {
+    const trimmed = rawContractAddr.trim();
+    addrBytes = trimmed.toLowerCase().startsWith("fort1")
+      ? decodeFortAddress(trimmed)
+      : hexToBytes(trimmed);
+  } else {
+    throw new TypeError(`${label} contractAddress must be a fort1... string, 32B hex, or Uint8Array`);
+  }
+  if (addrBytes.length !== 32) {
+    throw new Error(`${label} contractAddress must be exactly 32 bytes (got ${addrBytes.length})`);
+  }
+  return { chain_id: cidNum, contract_address_hex: bytesToHex(addrBytes) };
+}
+
+/**
+ * Generates a real blinded Plonky3 KoalaBear + Poseidon2-16 FIP-114 Level 2 ZK-STARK proof in Wasm.
+ * When `chainId` + `contractAddress` (or `chain_id` + `contract_address_hex`) are provided, emits a
+ * `ZK-010` domain-bound `FTL2PF02` proof and `FTL2ST02` statement envelope required by `forc 0.8.7` contracts.
+ */
 export function zkProveFip114L2(req: Fip114L2ProveRequest): Fip114L2ProveResult {
+  const domain = normalizeL2DomainBinding(
+    req.chainId ?? req.chain_id,
+    req.contractAddress ?? req.contract_address_hex,
+    "zkProveFip114L2"
+  );
   const generatedSeed = req.zk_blinding_seed_hex ? null : randomBytes32();
   try {
     const seedHex = req.zk_blinding_seed_hex ?? bytesToHex(generatedSeed!);
+    const { chainId: _c, contractAddress: _a, chain_id: _c2, contract_address_hex: _a2, ...base } = req;
     const r = callZkJson("fort_zk_prove_l2", {
-      ...req,
+      ...base,
       zk_blinding_seed_hex: seedHex,
+      ...(domain ?? {}),
     });
     return {
       verifierId: hexToBytes(r.verifier_id_hex),
@@ -516,17 +629,30 @@ export function zkProveFip114L2(req: Fip114L2ProveRequest): Fip114L2ProveResult 
   }
 }
 
-/** Cold-verifies a FIP-114 Level 2 FTL2PF01 proof against its FTL2ST01 statement envelope and pinned verifierId. */
+/**
+ * Cold-verifies a FIP-114 Level 2 proof against its statement envelope and pinned `verifierId`.
+ * Pass `domain: { chainId, contractAddress }` to verify `ZK-010` `FTL2PF02` / `FTL2ST02` proofs;
+ * omit `domain` for legacy v1 `FTL2PF01` / `FTL2ST01` proofs.
+ */
 export function zkVerifyFip114L2(
   verifierId: Uint8Array | string,
   proof: Uint8Array | string,
-  statementEnvelope: Uint8Array | string
+  statementEnvelope: Uint8Array | string,
+  domain?: Fip114L2VerifyOptions
 ): { proofWeight: number } {
   const toHex = (v: Uint8Array | string) => (typeof v === "string" ? v : bytesToHex(v));
+  const binding = domain
+    ? normalizeL2DomainBinding(
+        domain.chainId ?? domain.chain_id,
+        domain.contractAddress ?? domain.contract_address_hex,
+        "zkVerifyFip114L2"
+      )
+    : null;
   const r = callZkJson("fort_zk_verify_l2", {
     verifier_id_hex: toHex(verifierId),
     proof_hex: toHex(proof),
     statement_envelope_hex: toHex(statementEnvelope),
+    ...(binding ?? {}),
   });
   return { proofWeight: Number(r.proof_weight) };
 }
@@ -566,8 +692,21 @@ function base64UrlToBytes(str: string): Uint8Array {
 
 // Reject coercions, mismatched identifiers and noncanonical key encodings
 // before accepting a public address from a wallet, file or custody service.
+// Accepts canonical Rust `fort-crypto`/`fort-node` `"0x..."` hex strings alongside
+// `Uint8Array` and byte arrays (`SDK-004`).
 function publicBytes(value: unknown, size: number): Uint8Array {
-  if (value instanceof Uint8Array && value.length === size) return new Uint8Array(value);
+  if (value instanceof Uint8Array) {
+    if (value.length !== size) throw new Error("invalid payment key length");
+    return new Uint8Array(value);
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const clean = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed.slice(2) : trimmed;
+    if (clean.length !== size * 2 || !/^[0-9a-fA-F]+$/.test(clean)) {
+      throw new Error("invalid payment key length");
+    }
+    return hexToBytes(trimmed);
+  }
   if (!Array.isArray(value) || value.length !== size) throw new Error("invalid payment key length");
   for (const b of value) {
     if (!Number.isInteger(b) || b < 0 || b > 255) throw new Error("invalid payment key byte");
@@ -617,14 +756,14 @@ function checkedAddress(
     const b = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
     if (a >= 3329 || b >= 3329) throw new Error("noncanonical viewing key");
   }
-  const display_id = deriveFortAddress(concatBytes(spk, ek));
+  const display_id = deriveShieldedDisplayId(spk, ek);
   if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
   return { display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek) };
 }
 
 /** Encode the two public keys using unpadded base64url (`forts1:...`). */
 export function encodeShieldedAddress(
-  addr: ShieldedPaymentAddress,
+  addr: ShieldedPaymentAddress | (ShieldedPaymentAddressWire & { display_id: string }),
   opts?: ShieldedAddressOptions
 ): string {
   if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
@@ -637,7 +776,7 @@ export function encodeShieldedAddress(
  * `forts2:<base64url(public || sha3_256("fort:forts2:v1:" || public)[0..4])>`.
  */
 export function encodeShieldedAddressV2(
-  addr: ShieldedPaymentAddress,
+  addr: ShieldedPaymentAddress | (ShieldedPaymentAddressWire & { display_id: string }),
   opts?: ShieldedAddressOptions
 ): string {
   if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
@@ -719,7 +858,7 @@ function computeNoteMac(
 }
 
 export function sealShieldedNote(
-  recipient: ShieldedPaymentAddress,
+  recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire,
   value: bigint,
   assetId: Uint8Array = NATIVE_FORT_ASSET_ID,
   memo: Uint8Array = new Uint8Array()
@@ -802,7 +941,7 @@ export interface EncodedCustodySealedEnvelope {
  * wire format (`stealth_pk_hash[32] || blinding[32] || kem_ct[1088] || ephemeral_tag[4] || mac[32] || ct[144]`).
  */
 export function encodeCustodySealedEnvelope(
-  recipient: ShieldedPaymentAddress | string,
+  recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire | string,
   amount: bigint,
   memo: Uint8Array = new Uint8Array()
 ): EncodedCustodySealedEnvelope {
@@ -828,9 +967,13 @@ export function encodeCustodySealedEnvelope(
   };
 }
 
-/** Unpacks a 1,332-byte canonical FIP-115 `custody.emitSealedOutput` envelope into its constituent fields. */
+/**
+ * Unpacks a 1,332-byte canonical FIP-115 `custody.emitSealedOutput` envelope into its constituent fields (`SDK-011`).
+ * Note: bytes `0..32` hold the one-time `stealthPkHash` (`zkDeriveStealthPkHash`), NOT static `spend_pk`.
+ */
 export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
-  spendPk: Uint8Array;
+  /** One-time 32-byte `stealth_pk_hash` derived from recipient `spend_pk`, KEM `shared_secret`, and `blinding`. */
+  stealthPkHash: Uint8Array;
   blinding: Uint8Array;
   kemCiphertext: Uint8Array;
   ephemeralTag: [number, number, number, number];
@@ -844,7 +987,7 @@ export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
       `Invalid FIP-115 custody sealed envelope length: expected ${CUSTODY_SEALED_ENVELOPE_BYTES} bytes, got ${bytes.length}`
     );
   }
-  const spendPk = bytes.slice(0, 32);
+  const stealthPkHash = bytes.slice(0, 32);
   const blinding = bytes.slice(32, 64);
   const kemCiphertext = bytes.slice(64, 1152);
   const ephemeralTag: [number, number, number, number] = [
@@ -856,7 +999,7 @@ export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
   const mac = bytes.slice(1156, 1188);
   const ciphertext = bytes.slice(1188, 1332);
   return {
-    spendPk,
+    stealthPkHash,
     blinding,
     kemCiphertext,
     ephemeralTag,
@@ -1116,7 +1259,7 @@ export function computeShieldedPubInputsDigest(args: {
 
 export interface ShieldedSpendArg {
   note: OwnedShieldedNote;
-  merklePath: NoteMerklePath;
+  merklePath: NoteMerklePath | NoteMerklePathWire;
 }
 
 function makeDummyInput(wallet: WebAuthnPrfWallet): {
@@ -1159,10 +1302,18 @@ function toWasmRealInput(wallet: WebAuthnPrfWallet, sp: ShieldedSpendArg): any {
     shared_secret_hex: bytesToHex(sp.note.shared_secret),
     value: sp.note.value.toString(),
     blinding_hex: bytesToHex(sp.note.blinding),
-    siblings: sp.merklePath.siblings.map(([isRight, sib]) => [
-      isRight,
-      bytesToHex(new Uint8Array(sib)),
-    ]),
+    siblings: sp.merklePath.siblings.map(([isRight, sib], lvl) => {
+      const sibBytes = normalizeWireBytes(
+        sib as number[] | Uint8Array | string,
+        `merklePath.siblings[${lvl}]`
+      );
+      if (sibBytes.length !== 32) {
+        throw new Error(
+          `merklePath.siblings[${lvl}] must be 32 bytes (got ${sibBytes.length})`
+        );
+      }
+      return [Boolean(isRight), bytesToHex(sibBytes)];
+    }),
   };
 }
 
@@ -1183,6 +1334,15 @@ function validateShieldedSpends(spends: ShieldedSpendArg[]): void {
     if (sp.merklePath.siblings.length !== SHIELDED_TREE_DEPTH) {
       throw new Error(`Expected ${SHIELDED_TREE_DEPTH} Merkle siblings for shielded input`);
     }
+    for (let lvl = 0; lvl < SHIELDED_TREE_DEPTH; lvl++) {
+      const sibBytes = normalizeWireBytes(
+        sp.merklePath.siblings[lvl][1] as number[] | Uint8Array | string,
+        `merklePath.siblings[${lvl}]`
+      );
+      if (sibBytes.length !== 32) {
+        throw new Error(`Expected 32-byte Merkle sibling at level ${lvl} (got ${sibBytes.length})`);
+      }
+    }
   }
   if (spends.length === 2 && bytesEqual(spends[0].note.nullifier, spends[1].note.nullifier)) {
     throw new Error("Duplicate input nullifiers in shielded transaction");
@@ -1191,12 +1351,13 @@ function validateShieldedSpends(spends: ShieldedSpendArg[]): void {
 
 /**
  * Builds and proves a **real post-quantum Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK private FORT transfer**.
- * Hides sender, recipient, amount, and note positions on-chain with zero `fort1...` address leakage.
+ * Hides sender, recipient, amount, and note positions on-chain with zero `fort1...` address leakage,
+ * and randomly permutes output slots (and active 2-input slots) using CSPRNG (`PRIVACY-007`).
  */
 export function buildShieldedTransferTx(params: {
   wallet: WebAuthnPrfWallet;
   spends: ShieldedSpendArg[];
-  recipient: ShieldedPaymentAddress;
+  recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire;
   amount: bigint;
   fee?: bigint;
   gasLimit?: number;
@@ -1234,27 +1395,42 @@ export function buildShieldedTransferTx(params: {
   }
   const change = totalIn - amount - fee;
 
-  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
-  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let recipOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let changeOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const valBlind = randomBytes32();
   const tagSalt = randomBytes32();
   const zkBlindingSeed = randomBytes32();
   try {
     const selfPayAddr = getWalletShieldedAddress(wallet);
-    out0 = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array());
-    out1 =
+    recipOut = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array());
+    changeOut =
       change > 0n
         ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("change"))
         : sealDecoyNote();
 
-    const in0Wasm = toWasmRealInput(wallet, spends[0]);
-    const nf0 = spends[0].note.nullifier;
+    // `PRIVACY-007`: Randomly permute output slots `[out0, out1]` using CSPRNG so observers
+    // cannot heuristically distinguish recipient (`slot 0`) from change (`slot 1`).
+    const swapOutputs = randomBit();
+    const out0 = swapOutputs ? changeOut : recipOut;
+    const out1 = swapOutputs ? recipOut : changeOut;
+
+    let in0Wasm: any;
+    let nf0: Uint8Array;
     let in1Wasm: any;
     let nf1: Uint8Array;
     if (spends.length === 2) {
-      in1Wasm = toWasmRealInput(wallet, spends[1]);
-      nf1 = spends[1].note.nullifier;
+      // `PRIVACY-007`: When both inputs are active, randomly permute `[in0, in1]` via CSPRNG.
+      const swapInputs = randomBit();
+      const firstSpend = swapInputs ? spends[1] : spends[0];
+      const secondSpend = swapInputs ? spends[0] : spends[1];
+      in0Wasm = toWasmRealInput(wallet, firstSpend);
+      nf0 = firstSpend.note.nullifier;
+      in1Wasm = toWasmRealInput(wallet, secondSpend);
+      nf1 = secondSpend.note.nullifier;
     } else {
+      // `FortV05KoalaAir` requires active input at slot 0 and optional dummy at `active1`-gated slot 1.
+      in0Wasm = toWasmRealInput(wallet, spends[0]);
+      nf0 = spends[0].note.nullifier;
       const dummy = makeDummyInput(wallet);
       in1Wasm = dummy.wasmInput;
       nf1 = dummy.nullifier;
@@ -1349,10 +1525,10 @@ export function buildShieldedTransferTx(params: {
     valBlind.fill(0);
     tagSalt.fill(0);
     zkBlindingSeed.fill(0);
-    out0?.note.blinding.fill(0);
-    out0?.note.shared_secret.fill(0);
-    out1?.note.blinding.fill(0);
-    out1?.note.shared_secret.fill(0);
+    recipOut?.note.blinding.fill(0);
+    recipOut?.note.shared_secret.fill(0);
+    changeOut?.note.blinding.fill(0);
+    changeOut?.note.shared_secret.fill(0);
   }
 }
 
@@ -1362,6 +1538,9 @@ export function buildShieldedTransferTx(params: {
  *
  * Pays gas privately from shielded FORT notes and proves `caller_tag` ownership inside the STARK
  * — exposing **ZERO `fort1...` address or ML-DSA-65 public key on-chain!**
+ * - For `FIP-115` Mode A deposits (`attachedValue > 0`), pass `disclosedValue: attachedValue`.
+ * - For `FIP-115` Mode B confidential deposits (`attachedValue > 0`), pass `modeBDeposit: true`
+ *   with `disclosedValue` omitted/`null` (`SDK-011`).
  */
 export function buildShieldedContractCallTx(params: {
   wallet: WebAuthnPrfWallet;
@@ -1375,6 +1554,8 @@ export function buildShieldedContractCallTx(params: {
   writeSet?: StateKey[];
   attachedValue?: bigint;
   disclosedValue?: bigint | null;
+  /** Explicit opt-in for FIP-115 Mode B confidential deposits (`attachedValue > 0`, `disclosedValue === null` — `SDK-011`). */
+  modeBDeposit?: boolean;
   scoped?: boolean;
   anchorRoot: Uint8Array;
   chainId: number;
@@ -1404,6 +1585,7 @@ export function buildShieldedContractCallTx(params: {
   const writeSet = params.writeSet ?? [];
   const attachedValue = params.attachedValue ?? 0n;
   const disclosedValue = params.disclosedValue ?? null;
+  const modeBDeposit = params.modeBDeposit === true;
   if (fee < 0n) throw new Error("Shielded contract call fee must be non-negative");
   if (gasPrice < 0n) throw new Error("Shielded contract call gasPrice must be non-negative");
   if (!Number.isSafeInteger(gasLimit) || gasLimit < 0) {
@@ -1412,14 +1594,25 @@ export function buildShieldedContractCallTx(params: {
   if (attachedValue < 0n) {
     throw new Error("Shielded contract call attachedValue must be non-negative");
   }
-  // `[AUD-03]` Fail closed if `attachedValue > 0n` without matching `disclosedValue` (prevents silent FORT burn!).
-  if (attachedValue > 0n && disclosedValue !== attachedValue) {
-    throw new Error(
-      "attachedValue > 0 requires disclosedValue === attachedValue under FIP-115 Mode A (prevents silent FORT burn)"
-    );
-  }
-  if (disclosedValue !== null && disclosedValue !== attachedValue) {
-    throw new Error("disclosedValue must equal attachedValue when specified");
+  if (modeBDeposit) {
+    if (attachedValue <= 0n) {
+      throw new Error("modeBDeposit: true requires attachedValue > 0");
+    }
+    if (disclosedValue !== null) {
+      throw new Error(
+        "modeBDeposit: true must omit disclosedValue (Mode B confidential deposits hide attached value)"
+      );
+    }
+  } else {
+    // `[AUD-03]` Fail closed if `attachedValue > 0n` without matching `disclosedValue` unless `modeBDeposit: true` (`SDK-011`).
+    if (attachedValue > 0n && disclosedValue !== attachedValue) {
+      throw new Error(
+        "attachedValue > 0 requires disclosedValue === attachedValue under FIP-115 Mode A (or pass modeBDeposit: true for FIP-115 Mode B confidential deposits)"
+      );
+    }
+    if (disclosedValue !== null && disclosedValue !== attachedValue) {
+      throw new Error("disclosedValue must equal attachedValue when specified");
+    }
   }
   const totalIn = spends.reduce((acc, s) => acc + s.note.value, 0n);
   if (totalIn < fee + attachedValue) {
@@ -1427,28 +1620,40 @@ export function buildShieldedContractCallTx(params: {
   }
   const change = totalIn - fee - attachedValue;
 
-  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
-  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let changeOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let decoyOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const tagSalt = params.scoped === false ? randomBytes32() : null;
   const valBlind = randomBytes32();
   const zkBlindingSeed = randomBytes32();
   try {
     const contractBytes = decodeFortAddress(contractAddress);
     const selfPayAddr = getWalletShieldedAddress(wallet);
-    out0 =
+    changeOut =
       change > 0n
         ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("call-chg"))
         : sealDecoyNote();
-    out1 = sealDecoyNote();
+    decoyOut = sealDecoyNote();
 
-    const in0Wasm = toWasmRealInput(wallet, spends[0]);
-    const nf0 = spends[0].note.nullifier;
+    // `PRIVACY-007`: Randomly permute `[out0, out1]` via CSPRNG.
+    const swapOutputs = randomBit();
+    const out0 = swapOutputs ? decoyOut : changeOut;
+    const out1 = swapOutputs ? changeOut : decoyOut;
+
+    let in0Wasm: any;
+    let nf0: Uint8Array;
     let in1Wasm: any;
     let nf1: Uint8Array;
     if (spends.length === 2) {
-      in1Wasm = toWasmRealInput(wallet, spends[1]);
-      nf1 = spends[1].note.nullifier;
+      const swapInputs = randomBit();
+      const firstSpend = swapInputs ? spends[1] : spends[0];
+      const secondSpend = swapInputs ? spends[0] : spends[1];
+      in0Wasm = toWasmRealInput(wallet, firstSpend);
+      nf0 = firstSpend.note.nullifier;
+      in1Wasm = toWasmRealInput(wallet, secondSpend);
+      nf1 = secondSpend.note.nullifier;
     } else {
+      in0Wasm = toWasmRealInput(wallet, spends[0]);
+      nf0 = spends[0].note.nullifier;
       const dummy = makeDummyInput(wallet);
       in1Wasm = dummy.wasmInput;
       nf1 = dummy.nullifier;
@@ -1457,7 +1662,7 @@ export function buildShieldedContractCallTx(params: {
     const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
     const valCm = zkValueCommitment(attachedValue, valBlind);
     const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
-    const hasModeBDeposit = disclosedValue === null && attachedValue > 0n;
+    const hasModeBDeposit = modeBDeposit;
 
     const pubDigest = computeShieldedPubInputsDigest({
       chainId,
@@ -1546,10 +1751,10 @@ export function buildShieldedContractCallTx(params: {
     valBlind.fill(0);
     if (tagSalt) tagSalt.fill(0);
     zkBlindingSeed.fill(0);
-    out0?.note.blinding.fill(0);
-    out0?.note.shared_secret.fill(0);
-    out1?.note.blinding.fill(0);
-    out1?.note.shared_secret.fill(0);
+    changeOut?.note.blinding.fill(0);
+    changeOut?.note.shared_secret.fill(0);
+    decoyOut?.note.blinding.fill(0);
+    decoyOut?.note.shared_secret.fill(0);
   }
 }
 
@@ -1778,11 +1983,23 @@ export function verifyFeeSponsorAuth(args: {
  * never leaves the device; the returned unsigned `env.body` is sent to a FIP-103 paymaster
  * (e.g. `POST /api/sponsor/sign`) to obtain `fee_sponsor`, which is verified and attached
  * to `env.body.kind.Shielded.fee_sponsor` before submitting to `/tx`.
+ *
+ * **SECURITY WARNING (`SDK-001`):** Mode B0 zero-note proofs carry `nullifiers: []` and omit
+ * any L1 user-side nonce or sponsor binding from `pubDigest`. Any observer holding a funded
+ * FIP-103 sponsor key can re-sponsor and replay a Mode B0 proof under a fresh `sponsor_nonce`
+ * unless the target contract enforces its own per-caller replay protection (e.g., monotonic
+ * per-caller nonce, consumed nullifier, or idempotent state transition). Callers MUST explicitly
+ * attest `contractEnforcesReplayProtection: true` to confirm the target contract is replay-safe.
  */
 export function buildZeroNoteSponsoredContractCallTx(params: {
   wallet: WebAuthnPrfWallet;
   contractAddress: string;
   payload: Uint8Array;
+  /**
+   * Required explicit attestation (`SDK-001`) that the target contract enforces its own
+   * per-caller replay protection (nonce, nullifier, or idempotency) against Mode B0 re-sponsorship replay.
+   */
+  contractEnforcesReplayProtection: true;
   gasLimit?: number;
   gasPrice?: bigint;
   readSet?: StateKey[];
@@ -1793,6 +2010,12 @@ export function buildZeroNoteSponsoredContractCallTx(params: {
 }): ShieldedTxEnvelope {
   const { wallet, contractAddress, payload, chainId } = params;
   wallet.assertNotZeroized();
+  if (params.contractEnforcesReplayProtection !== true) {
+    throw new Error(
+      "FIP-103 Mode B0 zero-note proofs lack L1 user-side replay protection and can be re-sponsored; " +
+        "pass contractEnforcesReplayProtection: true ONLY when the target contract enforces its own per-caller nonce/nullifier/idempotency (SDK-001)"
+    );
+  }
   const gasLimit = params.gasLimit ?? 1_500_000;
   const gasPrice = params.gasPrice ?? 1_000_000n;
   const readSet = params.readSet ?? [];
@@ -1806,6 +2029,8 @@ export function buildZeroNoteSponsoredContractCallTx(params: {
 
   const tagSalt = params.scoped === false ? randomBytes32() : null;
   const zkBlindingSeed = randomBytes32();
+  let skDigest: Uint8Array | null = null;
+  let saltDigest: Uint8Array | null = null;
   try {
     const contractBytes = decodeFortAddress(contractAddress);
     if (contractBytes.every((b) => b === 0)) {
@@ -1836,8 +2061,8 @@ export function buildZeroNoteSponsoredContractCallTx(params: {
       payload,
     });
 
-    const skDigest = zkPoseidon2HashBytes(wallet.spendKey);
-    const saltDigest =
+    skDigest = zkPoseidon2HashBytes(wallet.spendKey);
+    saltDigest =
       tagSalt && tagSalt.some((b) => b !== 0) ? zkPoseidon2HashBytes(tagSalt) : zero32;
     const targetDigest = zkPoseidon2HashBytes(contractBytes);
     const pubDigestKoala = zkPoseidon2HashBytes(pubDigest);
@@ -1892,6 +2117,8 @@ export function buildZeroNoteSponsoredContractCallTx(params: {
   } finally {
     if (tagSalt) tagSalt.fill(0);
     zkBlindingSeed.fill(0);
+    if (skDigest) skDigest.fill(0);
+    if (saltDigest) saltDigest.fill(0);
   }
 }
 
@@ -2080,8 +2307,8 @@ export function buildShieldedDeployTx(params: {
   }
   const change = totalIn - fee;
 
-  let out0: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
-  let out1: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let changeOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
+  let decoyOut: { note: ShieldedNote; encrypted: EncryptedNote } | null = null;
   const valBlind = randomBytes32();
   const tagSalt =
     params.callerTagSalt === undefined
@@ -2095,20 +2322,32 @@ export function buildShieldedDeployTx(params: {
   const zkBlindingSeed = randomBytes32();
   try {
     const selfPayAddr = getWalletShieldedAddress(wallet);
-    out0 =
+    changeOut =
       change > 0n
         ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("deploy-chg"))
         : sealDecoyNote();
-    out1 = sealDecoyNote();
+    decoyOut = sealDecoyNote();
 
-    const in0Wasm = toWasmRealInput(wallet, spends[0]);
-    const nf0 = spends[0].note.nullifier;
+    // `PRIVACY-007`: Randomly permute `[out0, out1]` via CSPRNG.
+    const swapOutputs = randomBit();
+    const out0 = swapOutputs ? decoyOut : changeOut;
+    const out1 = swapOutputs ? changeOut : decoyOut;
+
+    let in0Wasm: any;
+    let nf0: Uint8Array;
     let in1Wasm: any;
     let nf1: Uint8Array;
     if (spends.length === 2) {
-      in1Wasm = toWasmRealInput(wallet, spends[1]);
-      nf1 = spends[1].note.nullifier;
+      const swapInputs = randomBit();
+      const firstSpend = swapInputs ? spends[1] : spends[0];
+      const secondSpend = swapInputs ? spends[0] : spends[1];
+      in0Wasm = toWasmRealInput(wallet, firstSpend);
+      nf0 = firstSpend.note.nullifier;
+      in1Wasm = toWasmRealInput(wallet, secondSpend);
+      nf1 = secondSpend.note.nullifier;
     } else {
+      in0Wasm = toWasmRealInput(wallet, spends[0]);
+      nf0 = spends[0].note.nullifier;
       const dummy = makeDummyInput(wallet);
       in1Wasm = dummy.wasmInput;
       nf1 = dummy.nullifier;
@@ -2203,10 +2442,10 @@ export function buildShieldedDeployTx(params: {
     valBlind.fill(0);
     tagSalt.fill(0);
     zkBlindingSeed.fill(0);
-    out0?.note.blinding.fill(0);
-    out0?.note.shared_secret.fill(0);
-    out1?.note.blinding.fill(0);
-    out1?.note.shared_secret.fill(0);
+    changeOut?.note.blinding.fill(0);
+    changeOut?.note.shared_secret.fill(0);
+    decoyOut?.note.blinding.fill(0);
+    decoyOut?.note.shared_secret.fill(0);
   }
 }
 
@@ -2216,7 +2455,7 @@ export function getWalletShieldedAddress(wallet: WebAuthnPrfWallet): ShieldedPay
   const spk = zkDeriveSpendPk(wallet.spendKey);
   const ek = wallet.viewing.encapsulationKey;
   return {
-    display_id: deriveFortAddress(concatBytes(spk, ek)),
+    display_id: deriveShieldedDisplayId(spk, ek),
     spend_pk: Array.from(spk),
     viewing_ek: Array.from(ek),
   };
@@ -2455,7 +2694,7 @@ export function koalaEmptySubtreeHashes(): readonly Uint8Array[] {
  */
 export function verifyNoteMerklePath(
   commitment: Uint8Array,
-  path: NoteMerklePath,
+  path: NoteMerklePath | NoteMerklePathWire,
   expectedNoteRoot: Uint8Array
 ): boolean {
   if (

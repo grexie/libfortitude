@@ -41,7 +41,7 @@ test("FIP-100 rejects wrong network, invalid resources, overflow and over-budget
   for (const f of [{ chainId: 4080 }, { tip: -1n }, { tip: req.maxTotal }, { maxTotal: 2 }])
     assert.throws(() => get(payment, f));
   assert.equal(get(payment, { chainId: 4314 }).active, true);
-  assert.equal(get(payment, { chainId: 4134 }).active, false);
+  assert.equal(get(payment, { chainId: 4134 }).active, true);
   for (const n of [0n, 65537n, 524289n]) assert.throws(() => get({ kind: "deploy", codeBytes: n }));
   for (const n of [0n, 10000001n]) assert.throws(() => get({ kind: "call", fuelLimit: n }));
 });
@@ -75,7 +75,7 @@ test("FIP-101 private inventory has a single source and never refills", () => {
     { released: undefined },
   ] as const)
     assert.throws(() => grexieSaleRemainingAfter({ ...first, ...patch } as typeof first));
-  for (const source of ["community_adoption", "security_research", "ecosystem_grants"] as const)
+  for (const source of ["community_adoption", "security_research", "ecosystem_grants", "sponsored_transactions"] as const)
     assert.throws(() => grexieSaleRemainingAfter({ ...first, source }));
   assert.equal(
     grexieSaleRemainingAfter({

@@ -1,6 +1,6 @@
 {
   "name": "libfortitude",
-  "version": "0.8.5",
+  "version": "0.8.7",
   "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), Plonky3 KoalaBear + Poseidon2 ZK-STARK shielded prover, FIP-114 Level 2 private FRC circuits/ABIs (FRC-34/734/3455/2634/4634), FRC-20 / FIP-4 / FIP-1967 ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
   "license": "MIT",
   "type": "module",
@@ -65,9 +65,11 @@
     "./contracts/*": "./contracts/*"
   },
   "files": [
-    "dist",
+    "dist/src",
+    "dist/libfortitude.browser.js",
     "wasm",
     "contracts",
+    "scripts",
     "LICENSE",
     "README.md"
   ],
@@ -80,9 +82,9 @@
     "test": "node --test dist/test/*.test.js && node test/restart.mjs"
   },
   "dependencies": {
-    "@noble/hashes": "^1.7.1",
-    "@noble/post-quantum": "^0.4.1",
-    "@scure/base": "^1.2.4"
+    "@noble/hashes": "1.8.2",
+    "@noble/post-quantum": "0.4.1",
+    "@scure/base": "1.2.6"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

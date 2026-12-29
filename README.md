@@ -1,15 +1,15 @@
 # libfortitude
 
-Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...` / checksummed `forts2:...`), Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FIP-114 Level 2** private FRC circuits & ABIs (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `FRC-4634`), **FRC-20 / FIP-4** ABI, `FIP-100`/`101`/`107` calculators, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com) **v0.5.4 / v0.5.5**.
+Open-source, MIT-licensed TypeScript RPC client, NIST post-quantum signer (`ML-DSA-65`, `ML-KEM-768`, `SHA3-256`, Bech32m `fort1...` / `forts1:...` / checksummed `forts2:...`), Plonky3 KoalaBear + Poseidon2 FRI ZK-STARK browser/Node prover (`fort_zk.wasm`), **FIP-114 Level 2** private FRC circuits & ABIs (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `IFRC2634ScopedPermit`, `FRC-4634`), **FRC-20 / FRC-134 / FIP-4** ABIs, `FIP-100`/`101`/`107`/`116` calculators, and **WebAuthn PRF self-custodial wallet** reference implementation for [Fortitude (`FORT`)](https://fortitude.grexie.com) **v0.8.7**.
 
 ## Features
 
-- **Protocol V13 (Maranaia Testnet) KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`buildShieldedTransferTx`), anonymous contract deployments (`buildShieldedDeployTx`), and anonymous contract invocations (`buildShieldedContractCallTx`). Non-anonymous public transactions are disabled at the network level.
-- **Bundled `FIP-114` Level 2 Private FRC Suite (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `FRC-4634`)**: Ships precompiled `*.circuits.json` descriptors (`FRC34_CIRCUITS`, `FRC734_CIRCUITS`, `FRC3455_CIRCUITS`, `FRC2634_CIRCUITS`, `FRC4634_CIRCUITS`, `getStandardFrcCircuit`) and `--storage slots` compiled `contracts/*.solid` artifacts (emitting `fort:rcpt:v3:` events) alongside `proveForlicaCircuit`, `ShieldedMapTree`, and full calldata encoders (`encodeFrc4634Init` accepts `fort1...` Bech32m addresses directly).
-- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8/V9 KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output.
-- **Pinned-Roster Finality & Local Note-Tree Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `finalityRejection`, `verifyReceiptDetailed`, `computeLocalNoteMerklePath`) against `FORTITUDE_TESTNET_ROSTER` with historical `/finality/at/:height` fallback, `fort:rcpt:v3:` eventful receipts, and BigInt-safe `u128` RPC JSON parsing.
-- **Draft Mainnet Economics & Storage Helpers**: `quoteResourceFee` (`FIP-100`), `treasuryVesting` / `grexieSaleRemainingAfter` (`FIP-101`), and `deriveFip107Window` (`FIP-107`).
-- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet-maranaia.fortitude.grexie.com` (Chain ID `4314`, Protocol V13 (Maranaia Testnet)), with `requestFaucetCode` + `requestFaucet` helpers and short automatic backoff retries on transient HTTP `503` quorum-readiness responses.
+- **Protocol V14 (Maranaia Testnet / Mainnet-Ready) KoalaBear + Poseidon2 Shielded-Only Transactions (`fort_zk.wasm`)**: Client-side Plonky3 KoalaBear (`p = 2^31 - 2^24 + 1`) + Poseidon2-16 PQ FRI ZK-STARK proving for private native `FORT` transfers (`buildShieldedTransferTx`), anonymous contract deployments (`buildShieldedDeployTx`), and anonymous contract invocations (`buildShieldedContractCallTx`, including `FIP-115` Mode A & Mode B deposits and CSPRNG input/output slot permutation). Non-anonymous public transactions are disabled at the network level.
+- **Bundled `FIP-114` Level 2 Private FRC Suite (`FRC-34`, `FRC-734`, `FRC-3455`, `FRC-2634`, `IFRC2634ScopedPermit`, `FRC-4634`)**: Ships precompiled `*.circuits.json` descriptors (`FRC34_CIRCUITS`, `FRC734_CIRCUITS`, `FRC3455_CIRCUITS`, `FRC2634_CIRCUITS`, `FRC2634_SCOPED_PERMIT_CIRCUITS`, `FRC4634_CIRCUITS`, `getStandardFrcCircuit`) and `--storage slots` compiled `contracts/*.solid` artifacts (emitting `fort:rcpt:v3:` events) alongside `proveForlicaCircuit`, `proveFrc2634ScopedPermit`, `ShieldedMapTree`, and full calldata encoders (`encodeFrc4634Init` accepts `fort1...` Bech32m addresses directly).
+- **WebAuthn PRF Self-Custodial Wallet (`WebAuthnPrfWallet`)**: Derives hardware-backed post-quantum signing (`ML-DSA-65`), shielded viewing (`ML-KEM-768`), and Protocol V8+ KoalaBear spend keys / contract tags deterministically from a Passkey's W3C WebAuthn `prf` extension output, storing keys in ECMAScript `#private` fields with redacted `toJSON()` and `zeroize({ wipeZkMemory: true })`.
+- **Pinned-Roster Finality & Local Note-Tree Verification**: Client-side ML-DSA-65 quorum verification (`verifyFinalityCertificate`, `finalityRejection`, `verifyReceiptDetailed`, `computeLocalNoteMerklePath`) enforcing strict `floor(2N/3) + 1` BFT quorum floors across all networks and rosters, Mode A + Mode B state-root folding, mandatory `expectedTxHashHex` binding, historical `/finality/at/:height` fallback, `fort:rcpt:v3:` eventful receipts, and BigInt-safe `u128` RPC JSON parsing.
+- **Mainnet Economics, Treasury & Storage Helpers**: `quoteResourceFee` (`FIP-100`, active on both `4134` and `4314`), canonical 5-pool `treasuryVesting` / `treasuryPoolDestination` / `grexieSaleRemainingAfter` (`FIP-101` / `FIP-116`), `computeSupplyRoot` v1/v2 (`FIP-104`), and `deriveFip107Window` (`FIP-107`).
+- **Rate-Limited RPC & 2-Step GitHub Gist Faucet Client (`FortitudeRpcClient`)**: Ready for `https://rpc.testnet-maranaia.fortitude.grexie.com` (Chain ID `4314`, Protocol V14), with `requestFaucetCode` + `requestFaucet` helpers, `?api_key=` WebSocket auth + BigInt-safe `subscribeBlocks`, and short automatic backoff retries on transient HTTP `503` quorum-readiness responses.
 
 ## Quick Start
 
@@ -28,7 +28,7 @@ const wallet = reg.wallet ?? await WebAuthnPrfWallet.unlockWithPasskey({
   credentialIdBase64Url: reg.credentialIdBase64Url,
 });
 
-// 2. Connect to Fortitude v0.5.4 Testnet (Chain 4314, Protocol V13 (Maranaia Testnet))
+// 2. Connect to Fortitude v0.8.7 Testnet (Chain 4314, Protocol V14)
 const rpc = new FortitudeRpcClient("https://rpc.testnet-maranaia.fortitude.grexie.com");
 const payAddr = wallet.shieldedPaymentAddress; // canonical KoalaBear ShieldedPaymentAddress
 const forts2 = encodeShieldedAddressV2(payAddr); // checksummed forts2:... address
@@ -50,23 +50,30 @@ const drip = await rpc.requestFaucet({
 });
 ```
 
-## Draft mainnet treasury recipients
+## FIP-101 / FIP-116 Mainnet Treasury & DAO Vesting Schedule (`fip101-dao-v2`)
 
-`mainnetTreasuryRecipient(role)` returns the verified public payment keys and display ID for
-`grexie_treasury`, `ecosystem_grants`, `community_adoption` or `security_research`.
-Note that the current `src/FIP-101-treasuries.json` draft pins contain legacy Goldilocks `spend_pk`
-values pending Protocol V8 KoalaBear custody re-derivation; use
-`encodeShieldedAddress(recipient, { allowLegacyGoldilocks: true })` only when inspecting legacy
-draft records, and call `validateKoalaTreasuryRecipient(recipient)` to fail closed unless a
-recipient carries a canonical Protocol V8 KoalaBear `spend_pk`. The short display ID cannot receive
-shielded payments. The lookup does not select a network, authorize a release or change the testnet faucet.
+`treasuryVesting(role, genesisMs, blockMs, released)` and `treasuryPoolDestination(chainId, role)`
+implement the canonical 5-pool multi-horizon `FIP-101` / `FIP-116` genesis schedule (`40,000,000 FORT` total):
 
-Keep `src/FIP-101-treasuries.json` byte-identical to the core repository's
-`specs/FIP-101-treasuries.json`. Review each role's address digest independently.
+- `grexie_treasury` (`index 0`): `10,000,000 FORT`, **10-year** linear vesting (`VESTING_TERM_MS_10Y`), paid to the pinned canonical KoalaBear `forts2:` shielded wallet (`mainnetTreasuryRecipient("grexie_treasury")`).
+- `ecosystem_grants` (`index 1`): `15,000,000 FORT`, **20-year** linear vesting (`VESTING_TERM_MS_20Y`), paid into Fortitude Grants DAO Pool `1`.
+- `community_adoption` (`index 2`): `5,000,000 FORT`, **20-year** linear vesting (`VESTING_TERM_MS_20Y`), paid into Fortitude Grants DAO Pool `2`.
+- `security_research` (`index 3`): `5,000,000 FORT`, **20-year** linear vesting (`VESTING_TERM_MS_20Y`), paid into Fortitude Grants DAO Pool `3`.
+- `sponsored_transactions` (`index 4`): `5,000,000 FORT`, **20-year** linear vesting (`VESTING_TERM_MS_20Y`), paid into Fortitude Grants DAO Pool `4`.
+
+All pinned `forts2:` entries in `src/FIP-101-treasuries.json` carry canonical Protocol V8 KoalaBear
+`spend_pk` digests validated by `validateKoalaTreasuryRecipient()`. Historical pre-DAO `v0.7.0`
+EOA wallet fixtures are strictly separated behind `legacyPreDaoTreasuryRecipient(role)`.
+The short `display_id` is non-payable and cannot receive shielded payments.
+
+## Reproducible Binary Provenance
+
+- `scripts/build-wasm.sh` builds and verifies `wasm/fort_zk.wasm` (0 WASI/host imports) against `FORT_ZK_WASM_SHA256` and `wasm/fort_zk.wasm.provenance.json`.
+- `scripts/build-contracts.sh` rebuilds and verifies `contracts/*.solid` and `src/circuits/*.circuits.json` against `contracts/contracts.provenance.json`.
 
 ## Live Wallet
 
-Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the self-custodial multi-chain & Fortitude v0.5.4 shielded ZK-STARK wallet powered by `libfortitude`.
+Use **[Honeypot Wallet](https://honeypot.grexie.com)** — the self-custodial multi-chain & Fortitude v0.8.7 shielded ZK-STARK wallet powered by `libfortitude`.
 
 ## License
 

@@ -1,10 +1,13 @@
 import { sha3_256, shake256 } from "@noble/hashes/sha3";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem";
-import { getMessage } from "@noble/post-quantum/utils";
 import { bech32m } from "@scure/base";
 
 export const FORT_ADDRESS_HRP = "fort";
+/** Non-payable Bech32m HRP for shielded wallet display identifiers (`SDK-008`). */
+export const FORT_DISPLAY_ID_HRP = "fortid";
+/** Exact FIPS 204 ML-DSA-65 public key length in bytes. */
+export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
 export const LEGACY_TESTNET_4080_CHAIN_ID = 4080;
 export const FINAL_TESTNET_CHAIN_ID = 4314;
 export const DEFAULT_CHAIN_ID = 4314;
@@ -266,16 +269,52 @@ export function shake256Xof(seed: Uint8Array, dkLen: number): Uint8Array {
   return shake256(seed, { dkLen });
 }
 
-/** Derives canonical 32-byte Fortitude address bytes from an ML-DSA public key. */
+/**
+ * Derives canonical 32-byte Fortitude address bytes from an exact 1,952-byte FIPS 204 ML-DSA-65 public key.
+ * Fails closed on wrong-length inputs (`SDK-008`) to prevent silently hashing arbitrary data into unspendable addresses.
+ */
 export function deriveAddressBytes(pubkey: Uint8Array): Uint8Array {
+  if (!(pubkey instanceof Uint8Array) || pubkey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) {
+    throw new Error(
+      `ML-DSA-65 public key must be exactly ${ML_DSA_65_PUBLIC_KEY_BYTES} bytes (got ${pubkey?.length ?? "invalid"})`
+    );
+  }
   return sha3_256(concatBytes(ADDR_DOMAIN_SEP, pubkey));
+}
+
+/**
+ * Derives the wire-compatible non-payable `display_id` for a `ShieldedPaymentAddress`
+ * (`Bech32m("fort", SHA3-256("fort:addr:v1:" || spend_pk[32] || viewing_ek[1184]))`).
+ * WARNING: A `display_id` is for visual identification ONLY and has NO ML-DSA-65 private key;
+ * never send funds to a `display_id` (`SDK-008`).
+ */
+export function deriveShieldedDisplayId(spendPk: Uint8Array, viewingEk: Uint8Array): string {
+  if (!(spendPk instanceof Uint8Array) || spendPk.length !== 32) {
+    throw new Error(`spend_pk must be exactly 32 bytes (got ${spendPk?.length ?? "invalid"})`);
+  }
+  if (!(viewingEk instanceof Uint8Array) || viewingEk.length !== 1184) {
+    throw new Error(`viewing_ek must be exactly 1184 bytes (got ${viewingEk?.length ?? "invalid"})`);
+  }
+  return encodeFortAddress(sha3_256(concatBytes(ADDR_DOMAIN_SEP, spendPk, viewingEk)));
+}
+
+/**
+ * Encodes a 32-byte shielded display digest with the distinct non-payable `fortid1...` HRP (`SDK-008`)
+ * so UIs can display shielded wallet identifiers without risking confusion with payable `fort1...` addresses.
+ */
+export function encodeShieldedDisplayIdNonPayable(addrBytes: Uint8Array): string {
+  if (!(addrBytes instanceof Uint8Array) || addrBytes.length !== 32) {
+    throw new Error("Fortitude display ID must be 32 bytes");
+  }
+  return bech32m.encode(FORT_DISPLAY_ID_HRP, bech32m.toWords(addrBytes));
 }
 
 const PUB_CALLTAG_DOMAIN_SEP = new TextEncoder().encode("fort:pub-calltag:v1:");
 
 /**
- * Derives the contract-scoped 32-byte `caller_tag` passed to `solid:chain-ctx::caller_tag()`
- * when a public ML-DSA-65 account invokes `contractAddr` (`SHA3-256("fort:pub-calltag:v1:" || sender || contract)`).
+ * Derives the legacy contract-scoped 32-byte `caller_tag` passed to `solid:chain-ctx::caller_tag()`
+ * when a public ML-DSA-65 account invokes `contractAddr` (`SHA3-256("fort:pub-calltag:v1:" || sender[32] || contract[32])`).
+ * Strictly validates exact 32-byte lengths on both inputs (`SDK-008`).
  */
 export function derivePublicCallerTag(
   sender: Uint8Array | string,
@@ -283,17 +322,43 @@ export function derivePublicCallerTag(
 ): Uint8Array {
   const s = typeof sender === "string" ? decodeFortAddress(sender.trim()) : sender;
   const c = typeof contract === "string" ? decodeFortAddress(contract.trim()) : contract;
+  if (!(s instanceof Uint8Array) || s.length !== 32) {
+    throw new Error(
+      `derivePublicCallerTag sender must be a 32-byte address (got ${s?.length ?? "invalid"}); pass addressBytes, not a 1952-byte pubkey`
+    );
+  }
+  if (!(c instanceof Uint8Array) || c.length !== 32) {
+    throw new Error(
+      `derivePublicCallerTag contract must be a 32-byte address (got ${c?.length ?? "invalid"})`
+    );
+  }
   return sha3_256(concatBytes(PUB_CALLTAG_DOMAIN_SEP, s, c));
 }
 
 /** Encodes a 32-byte address into canonical `fort1...` Bech32m format. */
 export function encodeFortAddress(addrBytes: Uint8Array): string {
-  if (addrBytes.length !== 32) throw new Error("Fortitude address must be 32 bytes");
+  if (!(addrBytes instanceof Uint8Array) || addrBytes.length !== 32) {
+    throw new Error("Fortitude address must be 32 bytes");
+  }
   return bech32m.encode(FORT_ADDRESS_HRP, bech32m.toWords(addrBytes));
 }
 
-/** Decodes a `fort1...` / `FORT1...` Bech32m or 64-char hex address into 32 raw bytes. */
-export function decodeFortAddress(address: string): Uint8Array {
+export interface DecodeFortAddressOptions {
+  /**
+   * When `true`, strictly requires a checksummed `fort1...` / `FORT1...` Bech32m string
+   * and rejects raw 64-char hex strings to prevent conflating `tag32`/hashes with addresses (`SDK-008`).
+   */
+  bech32mOnly?: boolean;
+}
+
+/** Decodes a `fort1...` / `FORT1...` Bech32m (or 64-char hex unless `bech32mOnly: true`) address into 32 raw bytes. */
+export function decodeFortAddress(
+  address: string,
+  options?: DecodeFortAddressOptions
+): Uint8Array {
+  if (typeof address !== "string") {
+    throw new TypeError("Fortitude address must be a string");
+  }
   const trimmed = address.trim();
   const lower = trimmed.toLowerCase();
   if (lower.startsWith(`${FORT_ADDRESS_HRP}1`)) {
@@ -308,9 +373,17 @@ export function decodeFortAddress(address: string): Uint8Array {
     if (bytes.length !== 32) throw new Error("invalid Fortitude address byte length");
     return bytes;
   }
+  if (options?.bech32mOnly) {
+    throw new Error("Expected a checksummed fort1... Bech32m Fortitude address (raw hex rejected in strict mode)");
+  }
   const raw = hexToBytes(trimmed);
   if (raw.length !== 32) throw new Error("invalid hex address length");
   return raw;
+}
+
+/** Strictly decodes ONLY a checksummed `fort1...` / `FORT1...` Bech32m address (rejects raw hex — `SDK-008`). */
+export function decodeFortAddressStrict(address: string): Uint8Array {
+  return decodeFortAddress(address, { bech32mOnly: true });
 }
 
 export function deriveFortAddress(pubkey: Uint8Array): string {
@@ -369,7 +442,11 @@ export function deriveSpendPk(spendKey: Uint8Array): Uint8Array {
 
 export interface FortKeypair {
   alg: "MlDsa65";
-  seed: Uint8Array;
+  /**
+   * Optional raw 32-byte seed; omitted by default (`SDK-009`) so redundant seed copies are not
+   * retained alongside `secretKey`. Pass `{ retainSeed: true }` to `mlDsa65FromSeed` only if needed.
+   */
+  seed?: Uint8Array;
   publicKey: Uint8Array;
   secretKey: Uint8Array;
   address: string;
@@ -377,45 +454,89 @@ export interface FortKeypair {
 }
 
 export interface FortKemKeypair {
-  seed: Uint8Array;
+  /**
+   * Optional raw 64-byte seed; omitted by default (`SDK-009`) so redundant seed copies are not
+   * retained alongside `decapsulationKey`. Pass `{ retainSeed: true }` to `mlKem768FromSeed` only if needed.
+   */
+  seed?: Uint8Array;
   encapsulationKey: Uint8Array;
   decapsulationKey: Uint8Array;
 }
 
-export function mlDsa65FromSeed(seed32: Uint8Array): FortKeypair {
-  if (seed32.length !== 32) throw new Error("ML-DSA-65 seed must be 32 bytes");
+export interface KeygenOptions {
+  /** Retain a copy of the raw derivation seed on the returned keypair (default `false` per `SDK-009`). */
+  retainSeed?: boolean;
+}
+
+export function mlDsa65FromSeed(seed32: Uint8Array, opts?: KeygenOptions): FortKeypair {
+  if (!(seed32 instanceof Uint8Array) || seed32.length !== 32) {
+    throw new Error("ML-DSA-65 seed must be 32 bytes");
+  }
   const { publicKey, secretKey } = ml_dsa65.keygen(seed32);
   const addressBytes = deriveAddressBytes(publicKey);
-  return {
+  const kp: FortKeypair = {
     alg: "MlDsa65",
-    seed: new Uint8Array(seed32),
     publicKey,
     secretKey,
     addressBytes,
     address: encodeFortAddress(addressBytes),
   };
+  if (opts?.retainSeed) {
+    kp.seed = new Uint8Array(seed32);
+  }
+  return kp;
 }
 
-export function mlKem768FromSeed(seed64: Uint8Array): FortKemKeypair {
-  if (seed64.length !== 64) throw new Error("ML-KEM-768 seed must be 64 bytes");
+export function mlKem768FromSeed(seed64: Uint8Array, opts?: KeygenOptions): FortKemKeypair {
+  if (!(seed64 instanceof Uint8Array) || seed64.length !== 64) {
+    throw new Error("ML-KEM-768 seed must be 64 bytes");
+  }
   const { publicKey, secretKey } = ml_kem768.keygen(seed64);
-  return {
-    seed: new Uint8Array(seed64),
+  const kp: FortKemKeypair = {
     encapsulationKey: publicKey,
     decapsulationKey: secretKey,
   };
+  if (opts?.retainSeed) {
+    kp.seed = new Uint8Array(seed64);
+  }
+  return kp;
 }
 
+/** Wipes active secret key TypedArrays on a `FortKeypair` (`SDK-009`). */
+export function zeroizeKeypair(kp: FortKeypair): void {
+  kp.seed?.fill(0);
+  kp.secretKey.fill(0);
+}
+
+/** Wipes active secret key TypedArrays on a `FortKemKeypair` (`SDK-009`). */
+export function zeroizeKemKeypair(kp: FortKemKeypair): void {
+  kp.seed?.fill(0);
+  kp.decapsulationKey.fill(0);
+}
+
+// `@noble/post-quantum@0.4.1` runtime public API takes `(sk, msg, ctx?, random?)` and `(pk, msg, sig, ctx?)`
+// and wipes the framed message buffer `M.fill(0)` before returning (`SDK-012`).
+const mlDsa65PublicSign = ml_dsa65.sign as unknown as (
+  secretKey: Uint8Array,
+  msg: Uint8Array,
+  ctx?: Uint8Array,
+  random?: Uint8Array
+) => Uint8Array;
+const mlDsa65PublicVerify = ml_dsa65.verify as unknown as (
+  publicKey: Uint8Array,
+  msg: Uint8Array,
+  sig: Uint8Array,
+  ctx?: Uint8Array
+) => boolean;
+
 export function signMlDsa65(secretKey: Uint8Array, msg: Uint8Array): Uint8Array {
-  // Deterministic FIPS 204 ML-DSA-65 with exact domain-separated context `fort:sig:v1`
-  const framed = getMessage(msg, FORT_SIG_CONTEXT);
-  return ml_dsa65.internal.sign(secretKey, framed, new Uint8Array(32));
+  // Deterministic FIPS 204 ML-DSA-65 via public API with exact domain-separated context `fort:sig:v1` (`SDK-012`).
+  return mlDsa65PublicSign(secretKey, msg, FORT_SIG_CONTEXT, new Uint8Array(32));
 }
 
 export function verifyMlDsa65(publicKey: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean {
   try {
-    const framed = getMessage(msg, FORT_SIG_CONTEXT);
-    return ml_dsa65.internal.verify(publicKey, framed, sig);
+    return mlDsa65PublicVerify(publicKey, msg, sig, FORT_SIG_CONTEXT);
   } catch {
     return false;
   }

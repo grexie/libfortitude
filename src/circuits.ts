@@ -16,6 +16,7 @@ import frc34Json from "./circuits/FRC34.circuits.json" with { type: "json" };
 import frc734Json from "./circuits/FRC734.circuits.json" with { type: "json" };
 import frc3455Json from "./circuits/FRC3455.circuits.json" with { type: "json" };
 import frc2634Json from "./circuits/FRC2634.circuits.json" with { type: "json" };
+import frc2634ScopedPermitJson from "./circuits/FRC2634ScopedPermit.circuits.json" with { type: "json" };
 import frc4634Json from "./circuits/FRC4634.circuits.json" with { type: "json" };
 
 export const FRC34_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
@@ -30,6 +31,10 @@ export const FRC3455_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
 export const FRC2634_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
   frc2634Json as unknown as readonly CompiledForlicaCircuitJson[];
 
+/** Bundled `IFRC2634ScopedPermit` (`consumeScopedPermitAndCall`, `0x82f27f17`) circuit manifest (`FRC-001`). */
+export const FRC2634_SCOPED_PERMIT_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
+  frc2634ScopedPermitJson as unknown as readonly CompiledForlicaCircuitJson[];
+
 export const FRC4634_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
   frc4634Json as unknown as readonly CompiledForlicaCircuitJson[];
 
@@ -38,6 +43,7 @@ export const STANDARD_FRC_CIRCUITS = {
   FRC734: FRC734_CIRCUITS,
   FRC3455: FRC3455_CIRCUITS,
   FRC2634: FRC2634_CIRCUITS,
+  FRC2634ScopedPermit: FRC2634_SCOPED_PERMIT_CIRCUITS,
   FRC4634: FRC4634_CIRCUITS,
 } as const;
 

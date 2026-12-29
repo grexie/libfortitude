@@ -15,7 +15,7 @@ import {
   bytesToHex,
   concatBytes,
   decodeFortAddress,
-  deriveFortAddress,
+  deriveShieldedDisplayId,
   FortKemKeypair,
   FortKeypair,
   mlDsa65FromSeed,
@@ -25,8 +25,10 @@ import {
   TxBody,
   TxEnvelope,
   u32le,
+  zeroizeKemKeypair,
+  zeroizeKeypair,
 } from "./crypto.js";
-import { isFortZkReady, zkCallerTag, zkDeriveSpendPk } from "./shielded.js";
+import { isFortZkReady, resetFortZk, zkCallerTag, zkDeriveSpendPk } from "./shielded.js";
 
 /** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 (`[P1-08]`). */
 export const WEBAUTHN_PRF_DERIVATION_VERSION = "v1" as const;
@@ -38,9 +40,23 @@ const DERIV_VIEWING_DOMAIN = te.encode("fort:wallet:mlkem768:v1:");
 const DERIV_SPEND_DOMAIN = te.encode("fort:wallet:spend:v1:");
 
 export interface ShieldedPaymentAddress {
+  /**
+   * Non-payable visual identifier (`SHA3-256("fort:addr:v1:" || spend_pk || viewing_ek)`).
+   * Has NO ML-DSA-65 private key — never send funds to `display_id` (`SDK-008`).
+   */
   display_id: string;
   spend_pk: number[];
   viewing_ek: number[];
+}
+
+/**
+ * Canonical Rust `fort-crypto` / `fort-node` JSON wire representation of `ShieldedPaymentAddress`,
+ * where `spend_pk` and `viewing_ek` may be `"0x..."` hex strings, `Uint8Array`s, or `number[]` (`SDK-004`).
+ */
+export interface ShieldedPaymentAddressWire {
+  display_id?: string;
+  spend_pk: number[] | Uint8Array | string;
+  viewing_ek: number[] | Uint8Array | string;
 }
 
 export interface PasskeyRegistrationResult {
@@ -71,11 +87,11 @@ function fromBase64Url(str: string): Uint8Array {
 export class WebAuthnPrfWallet {
   public readonly derivationVersion = WEBAUTHN_PRF_DERIVATION_VERSION;
   public readonly accountIndex: number;
-  public readonly identity: FortKeypair;
-  public readonly viewing: FortKemKeypair;
-  public readonly spendKey: Uint8Array;
+  readonly #identity: FortKeypair;
+  readonly #viewing: FortKemKeypair;
+  readonly #spendKey: Uint8Array;
   public readonly credentialId?: string;
-  private isZeroized = false;
+  #isZeroized = false;
 
   private constructor(
     accountIndex: number,
@@ -85,10 +101,45 @@ export class WebAuthnPrfWallet {
     credentialId?: string
   ) {
     this.accountIndex = accountIndex;
-    this.identity = identity;
-    this.viewing = viewing;
-    this.spendKey = spendKey;
+    this.#identity = identity;
+    this.#viewing = viewing;
+    this.#spendKey = spendKey;
     this.credentialId = credentialId;
+  }
+
+  /** ML-DSA-65 identity keypair; throws once `zeroize()` has been called (`SDK-009`). */
+  get identity(): FortKeypair {
+    this.assertNotZeroized();
+    return this.#identity;
+  }
+
+  /** ML-KEM-768 shielded viewing keypair; throws once `zeroize()` has been called (`SDK-009`). */
+  get viewing(): FortKemKeypair {
+    this.assertNotZeroized();
+    return this.#viewing;
+  }
+
+  /** 32-byte shielded spend key; throws once `zeroize()` has been called (`SDK-009`). */
+  get spendKey(): Uint8Array {
+    this.assertNotZeroized();
+    return this.#spendKey;
+  }
+
+  /** Redacted public JSON serialization so `JSON.stringify(wallet)` never exposes private keys (`SDK-009`). */
+  toJSON(): {
+    derivationVersion: typeof WEBAUTHN_PRF_DERIVATION_VERSION;
+    accountIndex: number;
+    address: string | null;
+    credentialId?: string;
+    zeroized: boolean;
+  } {
+    return {
+      derivationVersion: this.derivationVersion,
+      accountIndex: this.accountIndex,
+      address: this.#isZeroized ? null : this.#identity.address,
+      ...(this.credentialId !== undefined ? { credentialId: this.credentialId } : {}),
+      zeroized: this.#isZeroized,
+    };
   }
 
   /** Derives a complete post-quantum Fortitude wallet from an exact 32-byte non-zero master/PRF secret. */
@@ -271,14 +322,14 @@ export class WebAuthnPrfWallet {
 
   /** Throws if `zeroize()` has already been called on this wallet (`[LIB-M02]`). */
   assertNotZeroized(): void {
-    if (this.isZeroized) {
+    if (this.#isZeroized) {
       throw new Error("WebAuthnPrfWallet has been zeroized; unlock again before signing or key access");
     }
   }
 
   /** Returns true once `zeroize()` has wiped this wallet's secret material. */
   get zeroized(): boolean {
-    return this.isZeroized;
+    return this.#isZeroized;
   }
 
   get address(): string {
@@ -317,10 +368,10 @@ export class WebAuthnPrfWallet {
         "fort-zk Wasm module not initialized; await initFortZk() before reading wallet.shieldedPaymentAddress"
       );
     }
-    const spk = zkDeriveSpendPk(this.spendKey);
-    const ek = this.viewing.encapsulationKey;
+    const spk = zkDeriveSpendPk(this.#spendKey);
+    const ek = this.#viewing.encapsulationKey;
     return {
-      display_id: deriveFortAddress(concatBytes(spk, ek)),
+      display_id: deriveShieldedDisplayId(spk, ek),
       spend_pk: Array.from(spk),
       viewing_ek: Array.from(ek),
     };
@@ -338,27 +389,31 @@ export class WebAuthnPrfWallet {
         "fort-zk Wasm module not initialized; await initFortZk() before calling wallet.deriveContractTag()"
       );
     }
-    return zkCallerTag(this.spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
+    return zkCallerTag(this.#spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
   }
 
   /** Signs a transparent `TxBody` using the wallet's ML-DSA-65 identity key. */
   signPublicTx(body: TxBody): TxEnvelope {
     this.assertNotZeroized();
-    return signPublicTx(body, this.identity);
+    return signPublicTx(body, this.#identity);
   }
 
   /**
-   * Best-effort in-place zeroization of active secret `Uint8Array` buffers (`[P1-08]`, `[LIB-M02]`).
-   * Subsequent signing or key-access operations on this instance throw.
+   * Best-effort in-place zeroization of active secret `Uint8Array` buffers (`[P1-08]`, `[LIB-M02]`, `SDK-009`).
+   * Subsequent signing or key-access operations (including `wallet.spendKey`, `wallet.identity`,
+   * and `wallet.viewing`) throw immediately.
+   * Pass `{ wipeZkMemory: true }` on full wallet lock to also zero and reset the `fort_zk.wasm`
+   * linear memory heap (`resetFortZk()`).
    * Note: JavaScript runtimes and garbage collectors cannot guarantee immediate erasure of
    * transient copies outside typed arrays; treat this as defense-in-depth on wallet lock.
    */
-  zeroize(): void {
-    this.isZeroized = true;
-    this.identity.seed.fill(0);
-    this.identity.secretKey.fill(0);
-    this.viewing.seed.fill(0);
-    this.viewing.decapsulationKey.fill(0);
-    this.spendKey.fill(0);
+  zeroize(options?: { wipeZkMemory?: boolean }): void {
+    this.#isZeroized = true;
+    zeroizeKeypair(this.#identity);
+    zeroizeKemKeypair(this.#viewing);
+    this.#spendKey.fill(0);
+    if (options?.wipeZkMemory) {
+      resetFortZk();
+    }
   }
 }
