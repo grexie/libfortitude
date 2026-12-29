@@ -47,8 +47,9 @@ export const SHIELDED_CALLER_TAG_PROOF_VERSION = 4;
 export const KOALA_PRIME = 0x7f000001;
 export const FIP103_SPONSOR_FUND_MAGIC = new TextEncoder().encode("FORT103F");
 const SPONSOR_ID_DOMAIN = new TextEncoder().encode("fort:sponsor:id:v1:");
+const SPONSOR_ID_DOMAIN_CANONICAL = new TextEncoder().encode("fort:fip103:sponsor-id:v1:");
 const SPONSOR_SIGN_DOMAIN = new TextEncoder().encode("fort:fip103:sponsor:v1:");
-const SPONSOR_UNSIGNED_BODY_DOMAIN = new TextEncoder().encode("fort:tx:body:v4:sponsored-unsigned:");
+const SPONSOR_UNSIGNED_BODY_DOMAIN = new TextEncoder().encode("fort:fip103:sponsor:body:v5:");
 const SPONSOR_REGISTRY_DOMAIN = new TextEncoder().encode("fort:fip103:sponsor-registry:v1:");
 
 /** Canonical 256-row FIP-114 L2 circuit for FIP-103 Mode B0 zero-note authenticated `caller_tag` proofs. */
@@ -1830,8 +1831,7 @@ export function computeUnsignedSponsoredBodyDigest(
     u64le(body.chain_id),
     u64le(body.gas_limit),
     u128le(BigInt(body.gas_price)),
-    encodeStateKeys(body.read_set),
-    encodeStateKeys(body.write_set),
+    computeAccessListHash(body.read_set, body.write_set),
     new Uint8Array([1]),
     anchorRoot,
     u32le(nfs.length),
@@ -1846,9 +1846,8 @@ export function computeUnsignedSponsoredBodyDigest(
   } else {
     chunks.push(new Uint8Array([0]));
   }
-  if (s.has_mode_b_deposit) {
-    chunks.push(new Uint8Array([1]));
-  }
+  // Unconditional 1-byte discriminant (`ZK-006`, `PQ-004`): NEVER omit `0`!
+  chunks.push(new Uint8Array([s.has_mode_b_deposit ? 1 : 0]));
   chunks.push(u128le(BigInt(s.fee)), callerTag);
   if (s.target_contract !== null && s.target_contract !== undefined) {
     chunks.push(new Uint8Array([1]), decodeFortAddress(s.target_contract));
@@ -1949,7 +1948,12 @@ export function verifyFeeSponsorAuth(args: {
     const sponsorId = normalizeWireBytes(auth.sponsor_id, "sponsor_id");
     const profile = normalizeWireBytes(auth.profile, "profile");
     if (sponsorId.length !== 32 || profile.length !== 32) return false;
-    if (!bytesEqual(deriveSponsorId(pubkey), sponsorId)) return false;
+    if (
+      !bytesEqual(deriveSponsorId(pubkey), sponsorId) &&
+      !bytesEqual(sha3256(concatBytes(SPONSOR_ID_DOMAIN_CANONICAL, pubkey)), sponsorId)
+    ) {
+      return false;
+    }
     const s = body.kind.Shielded;
     if (auth.target_scope !== null && auth.target_scope !== undefined) {
       if (!s.target_contract) return false;
