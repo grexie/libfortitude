@@ -1,6 +1,6 @@
 {
   "name": "libfortitude",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "Open-source TypeScript RPC client, NIST post-quantum signer (ML-DSA-65 / ML-KEM-768), Plonky3 KoalaBear + Poseidon2 ZK-STARK shielded prover, FIP-114 Level 2 private FRC circuits/ABIs (FRC-34/734/3455/2634/4634), FRC-20 / FIP-4 / FIP-1967 ABI, and WebAuthn PRF self-custodial wallet SDK for Fortitude (FORT).",
   "license": "MIT",
   "type": "module",
@@ -12,6 +12,54 @@
       "import": "./dist/src/index.js"
     },
     "./browser": "./dist/libfortitude.browser.js",
+    "./rpc": {
+      "types": "./dist/src/rpc.d.ts",
+      "import": "./dist/src/rpc.js"
+    },
+    "./abi": {
+      "types": "./dist/src/abi.d.ts",
+      "import": "./dist/src/abi.js"
+    },
+    "./crypto": {
+      "types": "./dist/src/crypto.d.ts",
+      "import": "./dist/src/crypto.js"
+    },
+    "./shielded": {
+      "types": "./dist/src/shielded.d.ts",
+      "import": "./dist/src/shielded.js"
+    },
+    "./frc20": {
+      "types": "./dist/src/frc20.d.ts",
+      "import": "./dist/src/frc20.js"
+    },
+    "./private-frc": {
+      "types": "./dist/src/private-frc.d.ts",
+      "import": "./dist/src/private-frc.js"
+    },
+    "./circuits": {
+      "types": "./dist/src/circuits.d.ts",
+      "import": "./dist/src/circuits.js"
+    },
+    "./archive": {
+      "types": "./dist/src/archive.d.ts",
+      "import": "./dist/src/archive.js"
+    },
+    "./webauthn-prf": {
+      "types": "./dist/src/webauthn-prf.d.ts",
+      "import": "./dist/src/webauthn-prf.js"
+    },
+    "./packing": {
+      "types": "./dist/src/packing.d.ts",
+      "import": "./dist/src/packing.js"
+    },
+    "./economics": {
+      "types": "./dist/src/economics.d.ts",
+      "import": "./dist/src/economics.js"
+    },
+    "./frc134": {
+      "types": "./dist/src/frc134.d.ts",
+      "import": "./dist/src/frc134.js"
+    },
     "./wasm/*": "./wasm/*",
     "./circuits/*": "./dist/src/circuits/*",
     "./contracts/*": "./contracts/*"

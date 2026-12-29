@@ -10,7 +10,7 @@
  * executed via the Rust `fort_zk.wasm` KoalaBear + Poseidon2-16 engine with zero JS drift.
  */
 
-import { encodeFip4String, fip4Selector, frc165InterfaceId } from "./abi.js";
+import { encodeFip4Bytes, encodeFip4String, fip4Selector, frc165InterfaceId } from "./abi.js";
 import { bytesToHex, concatBytes, decodeFortAddress, hexToBytes, u128le, u32le, u64le } from "./crypto.js";
 import {
   Fip114L2ProveResult,
@@ -230,15 +230,7 @@ function parseCanonicalDigest(v: Uint8Array | string, label = "digest"): Uint8Ar
   return b;
 }
 
-/** Encodes a standard FIP-4 `bytes` parameter with a 2-byte `u16 LE` length prefix (`<= 65,535 B`). */
-export function encodeFip4Bytes(data: Uint8Array): Uint8Array {
-  if (data.length > 0xffff) {
-    throw new RangeError(`FIP-4 bytes length ${data.length} exceeds 65535`);
-  }
-  const len = new Uint8Array(2);
-  new DataView(len.buffer).setUint16(0, data.length, true);
-  return concatBytes(len, data);
-}
+// `encodeFip4Bytes` is imported from `./abi.js`.
 
 /**
  * Encodes the trailing `zkProof` parameter on `FIP-114` Level 2 `shielded external` functions

@@ -47,13 +47,88 @@ export function concatBytes(...chunks: Uint8Array[]): Uint8Array {
   return out;
 }
 
-export function u32le(n: number): Uint8Array {
-  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+export function u8le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) throw new Error("u8 out of range");
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < 0n || v > 0xffn) throw new Error("u8 out of range");
+  return new Uint8Array([Number(v)]);
+}
+
+export function decodeU8(bytes: Uint8Array): number {
+  if (bytes.length !== 1) throw new Error("expected 1-byte u8");
+  return bytes[0];
+}
+
+export function i8le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) throw new Error("i8 out of range");
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < -128n || v > 127n) throw new Error("i8 out of range");
+  return new Uint8Array([Number(v < 0n ? 256n + v : v)]);
+}
+
+export function decodeI8(bytes: Uint8Array): number {
+  if (bytes.length !== 1) throw new Error("expected 1-byte i8");
+  return bytes[0] >= 128 ? bytes[0] - 256 : bytes[0];
+}
+
+export function u16le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) throw new Error("u16 out of range");
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < 0n || v > 0xffffn) throw new Error("u16 out of range");
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setUint16(0, Number(v), true);
+  return b;
+}
+
+export function decodeU16Le(bytes: Uint8Array): number {
+  if (bytes.length !== 2) throw new Error("expected 2-byte u16 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 2).getUint16(0, true);
+}
+
+export function i16le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) throw new Error("i16 out of range");
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < -32768n || v > 32767n) throw new Error("i16 out of range");
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setInt16(0, Number(v), true);
+  return b;
+}
+
+export function decodeI16Le(bytes: Uint8Array): number {
+  if (bytes.length !== 2) throw new Error("expected 2-byte i16 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 2).getInt16(0, true);
+}
+
+export function u32le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) {
+    throw new Error("u32 out of range");
+  }
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < 0n || v > 0xffffffffn) {
     throw new Error("u32 out of range");
   }
   const b = new Uint8Array(4);
-  new DataView(b.buffer).setUint32(0, n, true);
+  new DataView(b.buffer).setUint32(0, Number(v), true);
   return b;
+}
+
+export function decodeU32Le(bytes: Uint8Array): number {
+  if (bytes.length !== 4) throw new Error("expected 4-byte u32 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true);
+}
+
+export function i32le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isInteger(n)) throw new Error("i32 out of range");
+  const v = typeof n === "bigint" ? n : BigInt(n);
+  if (v < -0x80000000n || v > 0x7fffffffn) throw new Error("i32 out of range");
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setInt32(0, Number(v), true);
+  return b;
+}
+
+export function decodeI32Le(bytes: Uint8Array): number {
+  if (bytes.length !== 4) throw new Error("expected 4-byte i32 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, true);
 }
 
 export function u64le(n: bigint | number): Uint8Array {
@@ -67,6 +142,25 @@ export function u64le(n: bigint | number): Uint8Array {
   const b = new Uint8Array(8);
   new DataView(b.buffer).setBigUint64(0, v, true);
   return b;
+}
+
+export function decodeU64Le(bytes: Uint8Array): bigint {
+  if (bytes.length !== 8) throw new Error("expected 8-byte u64 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
+}
+
+export function i64le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isSafeInteger(n)) throw new Error("i64 out of range");
+  const v = BigInt(n);
+  if (v < -(1n << 63n) || v > (1n << 63n) - 1n) throw new Error("i64 out of range");
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigInt64(0, v, true);
+  return b;
+}
+
+export function decodeI64Le(bytes: Uint8Array): bigint {
+  if (bytes.length !== 8) throw new Error("expected 8-byte i64 LE");
+  return new DataView(bytes.buffer, bytes.byteOffset, 8).getBigInt64(0, true);
 }
 
 export function u128le(n: bigint | number): Uint8Array {
@@ -90,6 +184,21 @@ export function decodeU128Le(bytes: Uint8Array): bigint {
     v = (v << 8n) | BigInt(bytes[i]);
   }
   return v;
+}
+
+export function i128le(n: bigint | number): Uint8Array {
+  if (typeof n === "number" && !Number.isSafeInteger(n)) throw new Error("i128 out of range");
+  let v = BigInt(n);
+  const min = -(1n << 127n);
+  const max = (1n << 127n) - 1n;
+  if (v < min || v > max) throw new Error("i128 out of range");
+  if (v < 0n) v = (1n << 128n) + v;
+  return u128le(v);
+}
+
+export function decodeI128Le(bytes: Uint8Array): bigint {
+  const u = decodeU128Le(bytes);
+  return u >= 1n << 127n ? u - (1n << 128n) : u;
 }
 
 export function u256le(n: bigint | number): Uint8Array {

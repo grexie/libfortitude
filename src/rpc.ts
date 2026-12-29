@@ -1096,11 +1096,32 @@ export class FortitudeRpcClient {
     this.retry503DelayMs = delayMs;
   }
 
-  private headers(json = false): Record<string, string> {
+  private headers(json = false, closeConn = false): Record<string, string> {
     const h: Record<string, string> = {};
     if (json) h["content-type"] = "application/json";
     if (this.apiKey) h["x-api-key"] = this.apiKey;
+    if (closeConn && typeof globalThis.window === "undefined") {
+      // Force fresh TCP socket in Node/undici after stale keep-alive reset (e.g. post-proving).
+      h["connection"] = "close";
+    }
     return h;
+  }
+
+  private static isTransientSocketReset(err: unknown): boolean {
+    if (!err || typeof err !== "object") return false;
+    const e = err as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } };
+    const code = String(e.cause?.code ?? e.code ?? "");
+    const msg = `${e.message ?? ""} ${e.cause?.message ?? ""}`.toLowerCase();
+    return (
+      code === "UND_ERR_SOCKET" ||
+      code === "ECONNRESET" ||
+      code === "EPIPE" ||
+      code === "UND_ERR_CONNECT_TIMEOUT" ||
+      msg.includes("other side closed") ||
+      msg.includes("socket hang up") ||
+      msg.includes("und_err_socket") ||
+      msg.includes("econnreset")
+    );
   }
 
   private async get<T>(
@@ -1109,20 +1130,27 @@ export class FortitudeRpcClient {
     opts?: { retry503?: boolean }
   ): Promise<T> {
     const maxRetries = opts?.retry503 === false ? 0 : this.retry503Attempts;
+    let forceClose = false;
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`${this.rpcUrl}${path}`, { headers: this.headers(), signal });
       try {
+        const res = await fetch(`${this.rpcUrl}${path}`, {
+          headers: this.headers(false, forceClose),
+          signal,
+        });
         await checkResponse(res, path);
         return parseJsonSafeBigInt<T>(await res.text());
       } catch (err) {
+        const isSock = FortitudeRpcClient.isTransientSocketReset(err);
+        if (isSock) forceClose = true;
         const canRetry =
-          attempt < maxRetries &&
+          attempt < Math.max(maxRetries, isSock ? 2 : 0) &&
           !signal?.aborted &&
-          err instanceof FortitudeHttpError &&
-          err.status === 503 &&
-          err.retryAfterMs === undefined;
+          (isSock ||
+            (err instanceof FortitudeHttpError &&
+              err.status === 503 &&
+              err.retryAfterMs === undefined));
         if (!canRetry) throw err;
-        const delay = Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
+        const delay = isSock ? 100 : Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
         await sleepAbortable(delay, signal);
       }
     }
@@ -1136,17 +1164,20 @@ export class FortitudeRpcClient {
     const mode = opts?.retry503 ?? "never";
     const maxRetries = mode === "never" ? 0 : this.retry503Attempts;
     const serialized = stringifyJsonWithBigInt(body);
+    let forceClose = false;
     for (let attempt = 0; ; attempt++) {
-      const res = await fetch(`${this.rpcUrl}${path}`, {
-        method: "POST",
-        headers: this.headers(true),
-        body: serialized,
-        signal: opts?.signal,
-      });
       try {
+        const res = await fetch(`${this.rpcUrl}${path}`, {
+          method: "POST",
+          headers: this.headers(true, forceClose),
+          body: serialized,
+          signal: opts?.signal,
+        });
         await checkResponse(res, path);
         return parseJsonSafeBigInt<T>(await res.text());
       } catch (err) {
+        const isSock = FortitudeRpcClient.isTransientSocketReset(err);
+        if (isSock) forceClose = true;
         const isTransient503 =
           err instanceof FortitudeHttpError &&
           err.status === 503 &&
@@ -1154,10 +1185,14 @@ export class FortitudeRpcClient {
           (mode === "read" ||
             (mode === "quorum_only" &&
               err.message.toLowerCase().includes("waiting for current quorum")));
-        if (attempt >= maxRetries || opts?.signal?.aborted || !isTransient503) {
+        // Idempotent retries: GET/read POSTs and deterministic tx submissions (`quorum_only` on `/tx`)
+        // safely retry once on stale keep-alive socket close (`UND_ERR_SOCKET` after long local proving).
+        const canRetrySocket = isSock && mode !== "never" && attempt < Math.max(maxRetries, 2);
+        const canRetry503 = isTransient503 && attempt < maxRetries;
+        if (opts?.signal?.aborted || (!canRetrySocket && !canRetry503)) {
           throw err;
         }
-        const delay = Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
+        const delay = isSock ? 100 : Math.min(this.retry503DelayMs * (1 << attempt), 2_000);
         await sleepAbortable(delay, opts?.signal);
       }
     }
