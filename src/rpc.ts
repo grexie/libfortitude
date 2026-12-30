@@ -98,6 +98,12 @@ export interface StateCheckpointJson {
     custody_root?: BytesLikeJson | null;
     /** Optional FIP-115 Mode B custody notes root when provided by V13+ proofs/snapshots (`SDK-002`). */
     custody_notes_root?: BytesLikeJson | null;
+    /** Optional FIP-103 gas sponsorship root when provided by V13+ proofs/snapshots. */
+    sponsor_root?: BytesLikeJson | null;
+    /** Optional FIP-117 deferred execution queue root when provided by V15+ proofs/snapshots. */
+    deferred_root?: BytesLikeJson | null;
+    /** Optional ChainMeta execution parameters root when provided by V15+ proofs/snapshots. */
+    chain_meta_root?: BytesLikeJson | null;
   };
   manifest_hash: BytesLikeJson;
   validator: string;
@@ -120,6 +126,12 @@ export interface FinalityCertificateJson {
     custody_root?: BytesLikeJson | null;
     /** Optional FIP-115 Mode B custody notes root when provided by V13+ proofs/snapshots (`SDK-002`). */
     custody_notes_root?: BytesLikeJson | null;
+    /** Optional FIP-103 gas sponsorship root when provided by V13+ proofs/snapshots. */
+    sponsor_root?: BytesLikeJson | null;
+    /** Optional FIP-117 deferred execution queue root when provided by V15+ proofs/snapshots. */
+    deferred_root?: BytesLikeJson | null;
+    /** Optional ChainMeta execution parameters root when provided by V15+ proofs/snapshots. */
+    chain_meta_root?: BytesLikeJson | null;
   };
   manifest_hash: BytesLikeJson;
   attestations: StateCheckpointJson[];
@@ -137,6 +149,12 @@ export const PROTOCOL_VERSION_V12_CLONE_INIT = 12;
 /** Protocol V13 (`v0.8.0`) Feature Freeze (`FIP-114` L3, `FIP-115` Mode B, Proof Network, PoS, Archive, Weighted BFT). */
 export const PROTOCOL_VERSION_V13_080 = 13;
 
+/** Protocol V14 (`v0.8.3`) High-Throughput Multi-Batch Proof Network (4x `Batch1024`, 500M block gas). */
+export const PROTOCOL_VERSION_V14_083 = 14;
+
+/** Protocol V15 (`v0.8.8`) `FIP-117` Native Deferred Execution (reserved consensus slots, upfront escrow, defer-only opcodes). */
+export const PROTOCOL_VERSION_V15_088 = 15;
+
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
   if (!Number.isInteger(n) || n <= 0) return 1;
@@ -150,13 +168,22 @@ const HDR_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v3:");
 const HDR_V4_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v4:");
 const HDR_V5_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v5:");
 const HDR_V6_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v6:");
+const HDR_V7_DOMAIN = new TextEncoder().encode("fort:blk:hdr:v7:");
 const SUPPLY_DOMAIN = new TextEncoder().encode("fort:supply:v1:");
 const SUPPLY_V2_DOMAIN = new TextEncoder().encode("fort:supply:v2:");
+const SUPPLY_V3_DOMAIN = new TextEncoder().encode("fort:supply:v3:");
+const SUPPLY_V4_DOMAIN = new TextEncoder().encode("fort:supply:v4:");
 const LIST_DOMAIN = new TextEncoder().encode("fort:list:v1:");
 const STATE_ROOT_DOMAIN = new TextEncoder().encode("fort:state-root:v1:");
 const CUSTODY_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v2:custody:");
 /** Exact consensus Mode B state-root fold domain (`fort-state/src/custody.rs:99`, `SDK-002`). */
 const CUSTODY_NOTES_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v3:modeb:");
+/** Exact consensus FIP-103 sponsor state-root fold domain (`fort-state/src/provider.rs::fold_sponsor_into_state_root`). */
+const SPONSOR_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v4:sponsor:");
+/** Exact consensus FIP-117 deferred queue state-root fold domain (`fort-state/src/deferred.rs::fold_deferred_into_state_root`). */
+const DEFERRED_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v4:deferred:");
+/** Exact consensus V15 ChainMeta state-root fold domain (`fort-state/src/provider.rs::fold_chain_meta_into_state_root`). */
+const CHAIN_META_STATE_FOLD_DOMAIN = new TextEncoder().encode("fort:state:v5:meta:");
 const teRpc = new TextEncoder();
 
 /**
@@ -187,6 +214,48 @@ export function foldCustodyNotesIntoStateRoot(
   return sha3256(concatBytes(CUSTODY_NOTES_STATE_FOLD_DOMAIN, base, cn));
 }
 
+/**
+ * Folds an optional `FIP-103` sponsorship root into `state_root`
+ * (`fort-state/src/provider.rs::fold_sponsor_into_state_root`).
+ */
+export function foldSponsorIntoStateRoot(
+  stateRoot: Uint8Array,
+  sponsorRoot: Uint8Array | null | undefined
+): Uint8Array {
+  const base = toCheckedBytes(stateRoot, 32, "stateRoot");
+  if (sponsorRoot == null) return base;
+  const sr = toCheckedBytes(sponsorRoot, 32, "sponsorRoot");
+  return sha3256(concatBytes(SPONSOR_STATE_FOLD_DOMAIN, base, sr));
+}
+
+/**
+ * Folds an optional Protocol V15 `FIP-117` deferred execution queue root into `state_root`
+ * (`fort-state/src/deferred.rs::fold_deferred_into_state_root`).
+ */
+export function foldDeferredIntoStateRoot(
+  stateRoot: Uint8Array,
+  deferredRoot: Uint8Array | null | undefined
+): Uint8Array {
+  const base = toCheckedBytes(stateRoot, 32, "stateRoot");
+  if (deferredRoot == null) return base;
+  const dr = toCheckedBytes(deferredRoot, 32, "deferredRoot");
+  return sha3256(concatBytes(DEFERRED_STATE_FOLD_DOMAIN, base, dr));
+}
+
+/**
+ * Folds an optional Protocol V15 `ChainMeta` commitment into `state_root`
+ * (`fort-state/src/provider.rs::fold_chain_meta_into_state_root`).
+ */
+export function foldChainMetaIntoStateRoot(
+  stateRoot: Uint8Array,
+  chainMetaRoot: Uint8Array | null | undefined
+): Uint8Array {
+  const base = toCheckedBytes(stateRoot, 32, "stateRoot");
+  if (chainMetaRoot == null) return base;
+  const mr = toCheckedBytes(chainMetaRoot, 32, "chainMetaRoot");
+  return sha3256(concatBytes(CHAIN_META_STATE_FOLD_DOMAIN, base, mr));
+}
+
 const ALWAYS_QUOTE_INT_KEYS: ReadonlySet<string> = new Set([
   "balance",
   "gas_paid",
@@ -197,6 +266,15 @@ const ALWAYS_QUOTE_INT_KEYS: ReadonlySet<string> = new Set([
   "fee",
   "value",
   "disclosed_value",
+  "prepaid_fort",
+  "escrow_total",
+  "deferred_escrow_total",
+  "unspent_sponsor_budgets",
+  "testnet_genesis_liquid",
+  "remaining_budget",
+  "max_fee_per_tx",
+  "max_spend_per_epoch",
+  "epoch_spent",
 ]);
 
 function isSafeJsonInteger(digits: string): boolean {
@@ -491,6 +569,12 @@ const SUPPLY_V2_FIELDS = [
   "issued_net_of_burns",
 ] as const;
 
+export interface SupplyStateExtInput {
+  unspent_sponsor_budgets?: string | number | bigint;
+  testnet_genesis_liquid?: string | number | bigint;
+  deferred_escrow_total?: string | number | bigint;
+}
+
 /**
  * Explicit `FIP-104` v2 `supply_root = SHA3-256("fort:supply:v2:" || 15 x u128_le)`
  * matching `fort_state::SupplyState::supply_root_v2()` (`SDK-003`).
@@ -505,11 +589,91 @@ export function computeSupplyRootV2(snap: Record<string, string | number | bigin
 }
 
 /**
- * Computes canonical `FIP-104` `supply_root` matching `fort_state::SupplyState::supply_root()` (`SDK-003`):
- * - Uses 14-field `"fort:supply:v1:"` when `sponsored_transactions_emitted == 0`.
- * - Switches automatically to 15-field `"fort:supply:v2:"` once `sponsored_transactions_emitted > 0`.
+ * Explicit `FIP-104` v3 `supply_root = SHA3-256("fort:supply:v3:" || 15 x u128_le || unspent_sponsor_budgets || testnet_genesis_liquid)`
+ * matching `fort_state::SupplyState::supply_root_v3()`.
  */
-export function computeSupplyRoot(snap: Record<string, string | number | bigint>): Uint8Array {
+export function computeSupplyRootV3(
+  snap: Record<string, string | number | bigint>,
+  ext?: SupplyStateExtInput
+): Uint8Array {
+  const unspentSponsor = toSafeUint128(
+    ext?.unspent_sponsor_budgets ?? snap.unspent_sponsor_budgets ?? 0n,
+    "supply.unspent_sponsor_budgets"
+  );
+  const testnetLiquid = toSafeUint128(
+    ext?.testnet_genesis_liquid ?? snap.testnet_genesis_liquid ?? 0n,
+    "supply.testnet_genesis_liquid"
+  );
+  return sha3256(
+    concatBytes(
+      SUPPLY_V3_DOMAIN,
+      ...SUPPLY_V2_FIELDS.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`))),
+      u128le(unspentSponsor),
+      u128le(testnetLiquid)
+    )
+  );
+}
+
+/**
+ * Explicit `FIP-104` v4 `supply_root = SHA3-256("fort:supply:v4:" || 17 v3 u128_le || deferred_escrow_total)`
+ * matching `fort_state::SupplyState::supply_root_v4()` (`FIP-117`, Protocol V15).
+ */
+export function computeSupplyRootV4(
+  snap: Record<string, string | number | bigint>,
+  ext?: SupplyStateExtInput
+): Uint8Array {
+  const unspentSponsor = toSafeUint128(
+    ext?.unspent_sponsor_budgets ?? snap.unspent_sponsor_budgets ?? 0n,
+    "supply.unspent_sponsor_budgets"
+  );
+  const testnetLiquid = toSafeUint128(
+    ext?.testnet_genesis_liquid ?? snap.testnet_genesis_liquid ?? 0n,
+    "supply.testnet_genesis_liquid"
+  );
+  const deferredEscrow = toSafeUint128(
+    ext?.deferred_escrow_total ?? snap.deferred_escrow_total ?? 0n,
+    "supply.deferred_escrow_total"
+  );
+  return sha3256(
+    concatBytes(
+      SUPPLY_V4_DOMAIN,
+      ...SUPPLY_V2_FIELDS.map((k) => u128le(toSafeUint128(snap[k] ?? 0n, `supply.${k}`))),
+      u128le(unspentSponsor),
+      u128le(testnetLiquid),
+      u128le(deferredEscrow)
+    )
+  );
+}
+
+/**
+ * Computes canonical `FIP-104` `supply_root` matching `fort_state::SupplyState::supply_root_with_ext()` (`SDK-003`):
+ * - Uses 18-field `"fort:supply:v4:"` when `deferred_escrow_total > 0` (`FIP-117`).
+ * - Else uses 17-field `"fort:supply:v3:"` when `unspent_sponsor_budgets > 0` or `testnet_genesis_liquid > 0`.
+ * - Else uses 15-field `"fort:supply:v2:"` when `sponsored_transactions_emitted > 0`.
+ * - Else preserves 14-field `"fort:supply:v1:"` bit-for-bit.
+ */
+export function computeSupplyRoot(
+  snap: Record<string, string | number | bigint>,
+  ext?: SupplyStateExtInput
+): Uint8Array {
+  const deferredEscrow = toSafeUint128(
+    ext?.deferred_escrow_total ?? snap.deferred_escrow_total ?? 0n,
+    "supply.deferred_escrow_total"
+  );
+  if (deferredEscrow > 0n) {
+    return computeSupplyRootV4(snap, ext);
+  }
+  const unspentSponsor = toSafeUint128(
+    ext?.unspent_sponsor_budgets ?? snap.unspent_sponsor_budgets ?? 0n,
+    "supply.unspent_sponsor_budgets"
+  );
+  const testnetLiquid = toSafeUint128(
+    ext?.testnet_genesis_liquid ?? snap.testnet_genesis_liquid ?? 0n,
+    "supply.testnet_genesis_liquid"
+  );
+  if (unspentSponsor > 0n || testnetLiquid > 0n) {
+    return computeSupplyRootV3(snap, ext);
+  }
   const sponsored = toSafeUint128(
     snap.sponsored_transactions_emitted ?? 0n,
     "supply.sponsored_transactions_emitted"
@@ -527,29 +691,46 @@ export function computeSupplyRoot(snap: Record<string, string | number | bigint>
 
 /**
  * Computes canonical SHA3-256 block hash matching `fort-node::BlockHeader::block_hash()`:
- * - Protocol `V1..=V9`: uses `fort:blk:hdr:v3:` byte-for-byte unchanged.
- * - Protocol `V10` (`v0.6.0` BFT): uses `fort:blk:hdr:v4:` committing to `round`,
- *   `parent_qc_hash`, `evidence_root`, and `committee_root` (`[D-HIGH-05]`).
- * - Protocol `V11..=V12` (`v0.7.0` Genesis Economics): uses `fort:blk:hdr:v5:` committing to
- *   all V4 fields plus `FIP-104` `supply_root`.
- * - Protocol `V13+` (`v0.8.0` Feature Freeze): uses `fort:blk:hdr:v6:` committing to all V5
- *   fields plus `batch_seal_root`, `beacon_root`, `storage_root`, and `archive_manifest_root`.
+ * - When `h.genesis_hash` is present (`v0.8.7+`, `CONSENSUS-010`): uses `fort:blk:hdr:v7:` binding
+ *   `genesis_hash` directly after `chain_id`, plus `round` and all 8 optional V4..V6 root hashes.
+ * - Otherwise preserves exact historical preimages:
+ *   - Protocol `V1..=V9`: `fort:blk:hdr:v3:`
+ *   - Protocol `V10` (`v0.6.0` BFT): `fort:blk:hdr:v4:`
+ *   - Protocol `V11..=V12` (`v0.7.0` Genesis Economics): `fort:blk:hdr:v5:`
+ *   - Protocol `V13+` (`v0.8.0+`): `fort:blk:hdr:v6:`
  */
 export function computeBlockHeaderHash(h: any): Uint8Array {
+  const hasGenesisHash = h.genesis_hash !== null && h.genesis_hash !== undefined;
   const isV6 =
-    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V13_080;
+    hasGenesisHash ||
+    (Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V13_080);
   const isV5 =
-    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V11_GENESIS_ECON;
+    hasGenesisHash ||
+    (Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V11_GENESIS_ECON);
   const isV4 =
-    Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V10_BFT;
+    hasGenesisHash ||
+    (Number.isInteger(h.protocol_version) && h.protocol_version >= PROTOCOL_VERSION_V10_BFT);
   const upg =
     h.upgrade_signal !== null && h.upgrade_signal !== undefined
       ? concatBytes(new Uint8Array([1]), u32le(h.upgrade_signal))
       : new Uint8Array([0]);
   const pk = toCheckedBytes(h.proposer_pubkey, undefined, "header.proposer_pubkey");
   const parts: Uint8Array[] = [
-    isV6 ? HDR_V6_DOMAIN : isV5 ? HDR_V5_DOMAIN : isV4 ? HDR_V4_DOMAIN : HDR_DOMAIN,
+    hasGenesisHash
+      ? HDR_V7_DOMAIN
+      : isV6
+        ? HDR_V6_DOMAIN
+        : isV5
+          ? HDR_V5_DOMAIN
+          : isV4
+            ? HDR_V4_DOMAIN
+            : HDR_DOMAIN,
     u64le(h.chain_id),
+  ];
+  if (hasGenesisHash) {
+    parts.push(toCheckedBytes(h.genesis_hash, 32, "header.genesis_hash"));
+  }
+  parts.push(
     u32le(h.protocol_version),
     upg,
     u64le(h.height),
@@ -567,8 +748,8 @@ export function computeBlockHeaderHash(h: any): Uint8Array {
     decodeFortAddress(h.proposer),
     new Uint8Array([sigAlgTag(h.proposer_sig_alg)]),
     u32le(pk.length),
-    pk,
-  ];
+    pk
+  );
   const optHash = (val: unknown, label: string): Uint8Array =>
     val !== null && val !== undefined
       ? concatBytes(new Uint8Array([1]), toCheckedBytes(val, 32, label))
@@ -874,6 +1055,34 @@ export function finalityRejection(
       return "encoding";
     }
   }
+  let certSponsorRoot: Uint8Array | null = null;
+  if (cert.roots.sponsor_root != null) {
+    try {
+      certSponsorRoot = toCheckedBytes(cert.roots.sponsor_root, 32, "cert.roots.sponsor_root");
+    } catch {
+      return "encoding";
+    }
+  }
+  let certDeferredRoot: Uint8Array | null = null;
+  if (cert.roots.deferred_root != null) {
+    try {
+      certDeferredRoot = toCheckedBytes(cert.roots.deferred_root, 32, "cert.roots.deferred_root");
+    } catch {
+      return "encoding";
+    }
+  }
+  let certChainMetaRoot: Uint8Array | null = null;
+  if (cert.roots.chain_meta_root != null) {
+    try {
+      certChainMetaRoot = toCheckedBytes(
+        cert.roots.chain_meta_root,
+        32,
+        "cert.roots.chain_meta_root"
+      );
+    } catch {
+      return "encoding";
+    }
+  }
 
   const distinct = new Set<string>();
   let expectedProtocolVersion: number | null = null;
@@ -951,6 +1160,39 @@ export function finalityRejection(
         return "statement";
       }
     }
+    if (att.roots.sponsor_root != null) {
+      let attSponsor: Uint8Array;
+      try {
+        attSponsor = toCheckedBytes(att.roots.sponsor_root, 32, "att.roots.sponsor_root");
+      } catch {
+        return "encoding";
+      }
+      if (certSponsorRoot === null || !eqBytes(attSponsor, certSponsorRoot)) {
+        return "statement";
+      }
+    }
+    if (att.roots.deferred_root != null) {
+      let attDeferred: Uint8Array;
+      try {
+        attDeferred = toCheckedBytes(att.roots.deferred_root, 32, "att.roots.deferred_root");
+      } catch {
+        return "encoding";
+      }
+      if (certDeferredRoot === null || !eqBytes(attDeferred, certDeferredRoot)) {
+        return "statement";
+      }
+    }
+    if (att.roots.chain_meta_root != null) {
+      let attMeta: Uint8Array;
+      try {
+        attMeta = toCheckedBytes(att.roots.chain_meta_root, 32, "att.roots.chain_meta_root");
+      } catch {
+        return "encoding";
+      }
+      if (certChainMetaRoot === null || !eqBytes(attMeta, certChainMetaRoot)) {
+        return "statement";
+      }
+    }
     if (expectedProtocolVersion === null) {
       expectedProtocolVersion = att.protocol_version;
     } else if (att.protocol_version !== expectedProtocolVersion) {
@@ -996,26 +1238,62 @@ export function finalityRejection(
   }
   // Protocol V1..=V10 certificates strictly commit `state_root = SHA3-256("fort:state-root:v1:" || accounts || note || nullifier)`.
   // Protocol V11..=V12 (`FIP-115` Mode A) folds non-empty `custody_root` under `"fort:state:v2:custody:"`.
-  // Protocol V13+ (`FIP-115` Mode A + Mode B) additionally folds non-empty `custody_notes_root` under `"fort:state:v3:modeb:"` (`SDK-002`).
+  // Protocol V13..=V14 folds optional `custody_notes_root` (`v3:modeb`) and `sponsor_root` (`v4:sponsor`).
+  // Protocol V15+ (`FIP-117`) additionally folds optional `deferred_root` (`v4:deferred`) and `chain_meta_root` (`v5:meta`).
   if (expectedProtocolVersion === null || expectedProtocolVersion < PROTOCOL_VERSION_V11_GENESIS_ECON) {
-    if (certCustodyRoot !== null || certCustodyNotesRoot !== null) return "statement";
+    if (
+      certCustodyRoot !== null ||
+      certCustodyNotesRoot !== null ||
+      certSponsorRoot !== null ||
+      certDeferredRoot !== null ||
+      certChainMetaRoot !== null
+    ) {
+      return "statement";
+    }
     if (!eqBytes(certStateRoot, expectedBaseStateRoot)) return "statement";
   } else if (expectedProtocolVersion < PROTOCOL_VERSION_V13_080) {
-    if (certCustodyNotesRoot !== null) return "statement";
+    if (
+      certCustodyNotesRoot !== null ||
+      certSponsorRoot !== null ||
+      certDeferredRoot !== null ||
+      certChainMetaRoot !== null
+    ) {
+      return "statement";
+    }
     if (certCustodyRoot !== null) {
       const folded = foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot);
       if (!eqBytes(certStateRoot, folded)) return "statement";
     } else if (certStateRoot.every((b) => b === 0)) {
       return "statement";
     }
-  } else if (certCustodyRoot !== null || certCustodyNotesRoot !== null) {
-    const folded = foldCustodyNotesIntoStateRoot(
-      foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot),
-      certCustodyNotesRoot
-    );
-    if (!eqBytes(certStateRoot, folded)) return "statement";
-  } else if (certStateRoot.every((b) => b === 0)) {
-    return "statement";
+  } else {
+    if (expectedProtocolVersion < PROTOCOL_VERSION_V15_088 && certDeferredRoot !== null) {
+      return "statement";
+    }
+    if (
+      certCustodyRoot !== null ||
+      certCustodyNotesRoot !== null ||
+      certSponsorRoot !== null ||
+      certDeferredRoot !== null ||
+      certChainMetaRoot !== null
+    ) {
+      const folded = foldChainMetaIntoStateRoot(
+        foldDeferredIntoStateRoot(
+          foldSponsorIntoStateRoot(
+            foldCustodyNotesIntoStateRoot(
+              foldCustodyIntoStateRoot(expectedBaseStateRoot, certCustodyRoot),
+              certCustodyNotesRoot
+            ),
+            certSponsorRoot
+          ),
+          certDeferredRoot
+        ),
+        certChainMetaRoot
+      );
+      if (!eqBytes(certStateRoot, folded)) return "statement";
+    } else if (certStateRoot.every((b) => b === 0)) {
+      return "statement";
+    }
   }
   return null;
 }
@@ -1110,6 +1388,119 @@ export interface BlockEvent {
   note_root: string;
   nullifier_root: string;
   tx_count: number;
+}
+
+export interface Fip117Params {
+  enabled: boolean;
+  slot_interval_ms: number;
+  min_gas_limit: number;
+  default_gas_limit: number;
+  max_gas_limit: number;
+  max_per_slot: number;
+  max_gas_per_slot: number;
+  max_per_block: number;
+  max_gas_per_block: number;
+  max_horizon_slots: number;
+  max_total_pending: number;
+  max_pending_per_contract: number;
+}
+
+export interface ProtocolParamsResponse {
+  chain_id: number;
+  genesis_hash: string;
+  height: number;
+  finalized_height: number;
+  slot_ms: number;
+  active_base_fee: string;
+  shielded_verifier: string;
+  params: {
+    protocol_version: number;
+    max_tx_gas: number;
+    max_block_gas: number;
+    max_txs_per_block: number;
+    min_base_fee: number;
+    require_stark_proofs: boolean;
+    shielded_only: boolean;
+    shielded_proposer_tips: boolean;
+    allow_fee_sponsorship: boolean;
+    fixed_resource_fees: boolean;
+    allow_fip115_custody: boolean;
+    allow_clone_and_creator_init: boolean;
+    allow_cross_contract_calls: boolean;
+    allow_fip115_mode_b: boolean;
+    allow_storage_consensus: boolean;
+    allow_weighted_bft_committee: boolean;
+    allow_multi_batch_seal: boolean;
+    allow_deferred_execution?: boolean;
+  };
+  fip114?: Record<string, unknown>;
+  fip117?: Fip117Params;
+  fip1967_slots?: Record<string, string>;
+}
+
+export interface SupplySnapshot {
+  genesis_initial_minted: string;
+  validator_rewards_emitted: string;
+  validator_pending_liabilities: string;
+  ecosystem_grants_emitted: string;
+  community_adoption_emitted: string;
+  grexie_treasury_emitted: string;
+  security_research_emitted: string;
+  sponsored_transactions_emitted: string;
+  total_base_fee_burned: string;
+  total_contract_burned: string;
+  total_contract_custody: string;
+  total_priority_tips_paid: string;
+  legacy_v5_frozen_public_tips: string;
+  total_emitted: string;
+  issued_net_of_burns: string;
+}
+
+export interface SupplyResponse {
+  active: boolean;
+  certified: boolean;
+  status: string;
+  chain_id: number;
+  height: number;
+  finalized_height: number;
+  protocol_version: number;
+  supply_root: string;
+  header_supply_root: string | null;
+  invariants_ok: boolean;
+  snapshot: SupplySnapshot;
+  unspent_sponsor_budgets?: string;
+  testnet_genesis_liquid?: string;
+  deferred_escrow_total?: string;
+  finality_certificate?: FinalityCertificateJson | null;
+}
+
+export interface DeferredExecutionEntry {
+  defer_id: string;
+  target_slot: number;
+  seq: number;
+  scheduled_timestamp_ms: number;
+  effective_contract: string;
+  has_guard: boolean;
+  gas_limit: number;
+  prepaid_fort: string;
+  scheduled_height: number;
+}
+
+export interface DeferredQueueResponse {
+  next_seq: number;
+  pending_count: number;
+  escrow_total: string;
+  entries: DeferredExecutionEntry[];
+}
+
+export interface SponsorBudgetResponse {
+  sponsor_id: string;
+  remaining_budget: string;
+  max_fee_per_tx: string;
+  max_spend_per_epoch: string;
+  epoch_spent: string;
+  current_epoch: number;
+  last_epoch: number;
 }
 
 /** HTTP problems remain typed even when the edge returns a non-JSON error page. */
@@ -1318,6 +1709,55 @@ export class FortitudeRpcClient {
 
   getStatus(): Promise<NodeStatus> {
     return this.get("/status");
+  }
+
+  /** Fetches active consensus protocol parameters, including `FIP-114`, `FIP-117`, and `FIP-1967` metadata (`GET /protocol-params`). */
+  getProtocolParams(): Promise<ProtocolParamsResponse> {
+    return this.get("/protocol-params");
+  }
+
+  /** Fetches certified `FIP-104` / `FIP-117` aggregate monetary supply telemetry (`GET /supply`). */
+  getSupply(): Promise<SupplyResponse> {
+    return this.get("/supply");
+  }
+
+  /**
+   * Lists pending `FIP-117` deferred executions (`GET /deferred`), optionally filtered by
+   * `contract` (Bech32m `fort1...` or 64-hex) and capped by `limit` (`1..=256`, default `64`).
+   */
+  getDeferred(opts: { contract?: string; limit?: number } = {}): Promise<DeferredQueueResponse> {
+    const params: string[] = [];
+    if (opts.contract !== undefined) {
+      const c = opts.contract.trim();
+      if (!c) throw new RangeError("contract filter must be non-empty");
+      params.push(`contract=${encodeURIComponent(c)}`);
+    }
+    if (opts.limit !== undefined) {
+      if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 256) {
+        throw new RangeError("limit must be an integer in 1..=256");
+      }
+      params.push(`limit=${opts.limit}`);
+    }
+    const qs = params.length > 0 ? `?${params.join("&")}` : "";
+    return this.get(`/deferred${qs}`);
+  }
+
+  /** Fetches a single pending `FIP-117` deferred execution by its 32-byte `defer_id` (`GET /deferred/{id}`). */
+  getDeferredById(deferIdHex: string): Promise<DeferredExecutionEntry> {
+    const id = FortitudeRpcClient.validateHexPathParam(deferIdHex, "deferIdHex");
+    if (id.length !== 64) {
+      throw new RangeError("deferIdHex must be exactly 32 bytes (64 hex chars)");
+    }
+    return this.get(`/deferred/${id}`);
+  }
+
+  /** Fetches a `FIP-103` L1 gas sponsor budget by its 32-byte `sponsor_id` (`GET /sponsor/{id}`). */
+  getSponsorBudget(sponsorIdHex: string): Promise<SponsorBudgetResponse> {
+    const id = FortitudeRpcClient.validateHexPathParam(sponsorIdHex, "sponsorIdHex");
+    if (id.length !== 64) {
+      throw new RangeError("sponsorIdHex must be exactly 32 bytes (64 hex chars)");
+    }
+    return this.get(`/sponsor/${id}`);
   }
 
   getAccount(address: string): Promise<AccountState> {

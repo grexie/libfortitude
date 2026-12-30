@@ -1398,7 +1398,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.8.7");
+  assert.equal(pkg.version, "0.8.8");
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);
@@ -1438,10 +1438,10 @@ test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, buil
   const cpWasmPos = wasmScript.indexOf('cp "$BUILT_WASM" "$ROOT_DIR/wasm/fort_zk.wasm"');
   assert.ok(pinCheckPos > 0 && cpWasmPos > pinCheckPos, "build-wasm.sh must verify pin BEFORE overwriting wasm/fort_zk.wasm");
 
-  // README reflects v0.8.7 / Protocol V14 (no stale v0.5.4/v0.5.5 references)
+  // README reflects v0.8.8 / Protocol V15 (no stale v0.5.4/v0.5.5 references)
   const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8");
-  assert.ok(readme.includes("v0.8.7"));
-  assert.ok(readme.includes("Protocol V14"));
+  assert.ok(readme.includes("v0.8.8"));
+  assert.ok(readme.includes("Protocol V15"));
   assert.ok(!readme.includes("v0.5.4") && !readme.includes("v0.5.5"));
 });
 
