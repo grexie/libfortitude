@@ -1,10 +1,10 @@
 {
   "schema": "fortitude-contracts-provenance-v1",
   "fort_repo": "https://github.com/grexie/fortitude",
-  "fort_commit": "76639933c0c1f86cf9f011b959325f6163d704a5",
-  "forc_commit": "76639933c0c1f86cf9f011b959325f6163d704a5",
+  "fort_commit": "63d57c11d05d64ce935c289333c2c9ccbc3fafc7",
+  "forc_commit": "63d57c11d05d64ce935c289333c2c9ccbc3fafc7",
   "forc_version": "forc 0.9.0",
-  "forc_sha256": "10797a62c103bb0690fabd62fa90a15c8000b4894ce5911ac95eacffe03206b9",
+  "forc_sha256": "d53e730c5d58bc193431b0fab2fe307797844f41c3cf1fd24a3cec8c56a48743",
   "target": "wasm32-wasip2",
   "storage_mode": "slots",
   "build_flags": [

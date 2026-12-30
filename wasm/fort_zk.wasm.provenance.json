@@ -5,7 +5,7 @@
   "size_bytes": 2013730,
   "wasi_imports": 0,
   "fort_repo": "https://github.com/grexie/fortitude",
-  "fort_commit": "76639933c0c1f86cf9f011b959325f6163d704a5",
+  "fort_commit": "63d57c11d05d64ce935c289333c2c9ccbc3fafc7",
   "fort_crate": "fort-zk",
   "fort_dirty": false,
   "target": "wasm32-unknown-unknown",
