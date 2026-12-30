@@ -1,0 +1,39 @@
+name: Publish libfortitude to npm with OIDC Provenance
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Test, Build & Publish with npm Provenance (NETWORK-003)
+    runs-on: ubuntu-24.04
+    environment: npm-release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install dependencies (frozen lockfile)
+        run: npm ci
+
+      - name: Run full test suite & TypeScript build
+        run: |
+          npm test
+          npm run build
+
+      - name: Publish to npm with Sigstore provenance attestation
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public

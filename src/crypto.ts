@@ -1,6 +1,6 @@
 import { sha3_256, shake256 } from "@noble/hashes/sha3";
 import { ml_dsa65 } from "@noble/post-quantum/ml-dsa";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768, ml_kem1024 } from "@noble/post-quantum/ml-kem";
 import { bech32m } from "@scure/base";
 
 export const FORT_ADDRESS_HRP = "fort";
@@ -8,6 +8,16 @@ export const FORT_ADDRESS_HRP = "fort";
 export const FORT_DISPLAY_ID_HRP = "fortid";
 /** Exact FIPS 204 ML-DSA-65 public key length in bytes. */
 export const ML_DSA_65_PUBLIC_KEY_BYTES = 1952;
+/** FIP-118 KEM algorithm tag for legacy ML-KEM-768 (retired on Protocol V16+). */
+export const KEM_ALG_ML_KEM_768 = 0x01;
+/** FIP-118 KEM algorithm tag for active Protocol V16+ NIST Level 5 ML-KEM-1024. */
+export const KEM_ALG_ML_KEM_1024 = 0x02;
+/** Sole active KEM algorithm for Protocol V16+ (FIP-118 §3 Single-KEM-Per-Epoch Rule). */
+export const ACTIVE_KEM_ALG = KEM_ALG_ML_KEM_1024;
+export const ML_KEM_768_EK_BYTES = 1184;
+export const ML_KEM_768_CT_BYTES = 1088;
+export const ML_KEM_1024_EK_BYTES = 1568;
+export const ML_KEM_1024_CT_BYTES = 1568;
 export const LEGACY_TESTNET_4080_CHAIN_ID = 4080;
 export const FINAL_TESTNET_CHAIN_ID = 4314;
 export const DEFAULT_CHAIN_ID = 4314;
@@ -283,19 +293,46 @@ export function deriveAddressBytes(pubkey: Uint8Array): Uint8Array {
 }
 
 /**
- * Derives the wire-compatible non-payable `display_id` for a `ShieldedPaymentAddress`
- * (`Bech32m("fort", SHA3-256("fort:addr:v1:" || spend_pk[32] || viewing_ek[1184]))`).
+ * Derives the wire-compatible non-payable `display_id` for a `ShieldedPaymentAddress`:
+ * - FIP-118 `ML-KEM-1024` (`forts3:`, 1,568-byte `viewing_ek`):
+ *   `Bech32m("fort", SHA3-256("fort:addr:v1:" || 0x02 || spend_pk[32] || viewing_ek[1568]))`
+ * - Legacy `ML-KEM-768` (`forts2:`/`forts1:`, 1,184-byte `viewing_ek`):
+ *   `Bech32m("fort", SHA3-256("fort:addr:v1:" || spend_pk[32] || viewing_ek[1184]))`
  * WARNING: A `display_id` is for visual identification ONLY and has NO ML-DSA-65 private key;
  * never send funds to a `display_id` (`SDK-008`).
  */
-export function deriveShieldedDisplayId(spendPk: Uint8Array, viewingEk: Uint8Array): string {
+export function deriveShieldedDisplayId(
+  spendPk: Uint8Array,
+  viewingEk: Uint8Array,
+  kemAlg?: number
+): string {
   if (!(spendPk instanceof Uint8Array) || spendPk.length !== 32) {
     throw new Error(`spend_pk must be exactly 32 bytes (got ${spendPk?.length ?? "invalid"})`);
   }
-  if (!(viewingEk instanceof Uint8Array) || viewingEk.length !== 1184) {
-    throw new Error(`viewing_ek must be exactly 1184 bytes (got ${viewingEk?.length ?? "invalid"})`);
+  if (!(viewingEk instanceof Uint8Array)) {
+    throw new Error("viewing_ek must be a Uint8Array");
   }
-  return encodeFortAddress(sha3_256(concatBytes(ADDR_DOMAIN_SEP, spendPk, viewingEk)));
+  const effectiveAlg =
+    kemAlg ?? (viewingEk.length === ML_KEM_1024_EK_BYTES ? KEM_ALG_ML_KEM_1024 : KEM_ALG_ML_KEM_768);
+  if (effectiveAlg === KEM_ALG_ML_KEM_1024) {
+    if (viewingEk.length !== ML_KEM_1024_EK_BYTES) {
+      throw new Error(
+        `ML-KEM-1024 viewing_ek must be exactly ${ML_KEM_1024_EK_BYTES} bytes (got ${viewingEk.length})`
+      );
+    }
+    return encodeFortAddress(
+      sha3_256(concatBytes(ADDR_DOMAIN_SEP, new Uint8Array([KEM_ALG_ML_KEM_1024]), spendPk, viewingEk))
+    );
+  }
+  if (effectiveAlg === KEM_ALG_ML_KEM_768) {
+    if (viewingEk.length !== ML_KEM_768_EK_BYTES) {
+      throw new Error(
+        `ML-KEM-768 viewing_ek must be exactly ${ML_KEM_768_EK_BYTES} bytes (got ${viewingEk.length})`
+      );
+    }
+    return encodeFortAddress(sha3_256(concatBytes(ADDR_DOMAIN_SEP, spendPk, viewingEk)));
+  }
+  throw new Error(`Unsupported FIP-118 KEM algorithm ID: ${effectiveAlg}`);
 }
 
 /**
@@ -454,9 +491,11 @@ export interface FortKeypair {
 }
 
 export interface FortKemKeypair {
+  /** FIP-118 KEM algorithm ID (`0x02` = ML-KEM-1024 active V16+; `0x01` = legacy ML-KEM-768). */
+  alg: 1 | 2;
   /**
    * Optional raw 64-byte seed; omitted by default (`SDK-009`) so redundant seed copies are not
-   * retained alongside `decapsulationKey`. Pass `{ retainSeed: true }` to `mlKem768FromSeed` only if needed.
+   * retained alongside `decapsulationKey`. Pass `{ retainSeed: true }` to `mlKem1024FromSeed` only if needed.
    */
   seed?: Uint8Array;
   encapsulationKey: Uint8Array;
@@ -487,12 +526,30 @@ export function mlDsa65FromSeed(seed32: Uint8Array, opts?: KeygenOptions): FortK
   return kp;
 }
 
+/** Derives a FIP-118 NIST Level 5 ML-KEM-1024 viewing keypair (1,568-byte EK) from a 64-byte seed. */
+export function mlKem1024FromSeed(seed64: Uint8Array, opts?: KeygenOptions): FortKemKeypair {
+  if (!(seed64 instanceof Uint8Array) || seed64.length !== 64) {
+    throw new Error("ML-KEM-1024 seed must be 64 bytes");
+  }
+  const { publicKey, secretKey } = ml_kem1024.keygen(seed64);
+  const kp: FortKemKeypair = {
+    alg: 2,
+    encapsulationKey: publicKey,
+    decapsulationKey: secretKey,
+  };
+  if (opts?.retainSeed) {
+    kp.seed = new Uint8Array(seed64);
+  }
+  return kp;
+}
+
 export function mlKem768FromSeed(seed64: Uint8Array, opts?: KeygenOptions): FortKemKeypair {
   if (!(seed64 instanceof Uint8Array) || seed64.length !== 64) {
     throw new Error("ML-KEM-768 seed must be 64 bytes");
   }
   const { publicKey, secretKey } = ml_kem768.keygen(seed64);
   const kp: FortKemKeypair = {
+    alg: 1,
     encapsulationKey: publicKey,
     decapsulationKey: secretKey,
   };

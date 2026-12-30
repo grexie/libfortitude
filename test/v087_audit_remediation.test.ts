@@ -53,6 +53,7 @@ import {
   encodeFrc2634ShieldedRevokePermit,
   encodeFrc4634ShieldedRedeem,
   encodeShieldedAddressV2,
+  encodeShieldedAddressV3,
   encodeShieldedDisplayIdNonPayable,
   encodeWeightedCommitteeV2,
   finalityRejection,
@@ -987,8 +988,8 @@ test("[SDK-008] Strict key/address lengths, Bech32m-only decode, & non-payable f
     deriveShieldedDisplayId(Uint8Array.from(pay.spend_pk), Uint8Array.from(pay.viewing_ek)),
     pay.display_id
   );
-  assert.throws(() => deriveShieldedDisplayId(new Uint8Array(16), new Uint8Array(1184)), /32 bytes/);
-  assert.throws(() => deriveShieldedDisplayId(new Uint8Array(32), new Uint8Array(32)), /1184 bytes/);
+  assert.throws(() => deriveShieldedDisplayId(new Uint8Array(16), new Uint8Array(1568)), /32 bytes/);
+  assert.throws(() => deriveShieldedDisplayId(new Uint8Array(32), new Uint8Array(32)), /1184 bytes|1568 bytes/);
 });
 
 test("[SDK-009] Zeroization completeness, seed non-retention, and resetFortZk() memory wipe", async () => {
@@ -1105,7 +1106,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
   // 2. decodeCustodySealedEnvelope exposes stealthPkHash (NOT spendPk)
   await initFortZk();
   const w = WebAuthnPrfWallet.fromMasterSecret(fill32(0x66), 0);
-  const enc = encodeCustodySealedEnvelope(encodeShieldedAddressV2(w.shieldedPaymentAddress), 1234n);
+  const enc = encodeCustodySealedEnvelope(encodeShieldedAddressV3(w.shieldedPaymentAddress), 1234n);
   const dec = decodeCustodySealedEnvelope(enc.envelope);
   assert.deepEqual(dec.stealthPkHash, enc.note.stealth_pk_hash);
   assert.equal("spendPk" in dec, false);
@@ -1398,7 +1399,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.8.9");
+  assert.equal(pkg.version, "0.8.10");
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);

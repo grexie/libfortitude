@@ -53,6 +53,7 @@ import {
   encodePreCommitUnsignedBody,
   encodeProveCommitUnsignedBody,
   encodeShieldedAddressV2,
+  encodeShieldedAddressV3,
   Fip106SectorRegistry,
   FRC34_CIRCUITS,
   FRC734_CIRCUITS,
@@ -173,7 +174,7 @@ test("WebAuthnPrfWallet v1 derivation, v3 sender-bound tx IDs, 18-decimal BigInt
   assert.throws(() => w1.shieldedPaymentAddress, /initFortZk/);
   assert.throws(() => w1.deriveContractTag(wAcct1.address), /initFortZk/);
   await initFortZk();
-  assert.equal(w1.shieldedPaymentAddress.viewing_ek.length, 1184);
+  assert.equal(w1.shieldedPaymentAddress.viewing_ek.length, 1568);
   assert.equal(w1.shieldedPaymentAddress.spend_pk.length, 32);
   assert.deepEqual(w1.shieldedPaymentAddress, getWalletShieldedAddress(w1));
   assert.deepEqual(
@@ -308,19 +309,19 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
   assert.equal(keyHex.length, 68);
 });
 
-test("fort_zk.wasm client-side ML-KEM-768 note sealing/opening, forts1: address & Rescue-Prime caller_tag", async () => {
+test("fort_zk.wasm client-side ML-KEM-1024 note sealing/opening, forts3: address & Poseidon2 caller_tag", async () => {
   await initFortZk();
   const alice = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x31), 0);
   const bob = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x32), 0);
 
   const bobPay = getWalletShieldedAddress(bob);
-  const encoded = encodeShieldedAddress(bobPay);
-  assert.ok(encoded.startsWith("forts1:"));
+  const encoded = encodeShieldedAddressV3(bobPay);
+  assert.ok(encoded.startsWith("forts3:"));
   const decoded = decodeShieldedAddress(encoded);
   assert.deepEqual(decoded.spend_pk, bobPay.spend_pk);
   assert.deepEqual(decoded.viewing_ek, bobPay.viewing_ek);
 
-  // Two notes sealed to Bob MUST be completely unlinkable (fresh ML-KEM-768 ciphertext, stealth_pk_hash, commitment)
+  // Two notes sealed to Bob MUST be completely unlinkable (fresh ML-KEM-1024 ciphertext, stealth_pk_hash, commitment)
   const amount = parseUnits("2.5", FORT_DECIMALS);
   const s1 = sealShieldedNote(bobPay, amount);
   const s2 = sealShieldedNote(bobPay, amount);
@@ -396,11 +397,12 @@ test("[A14 + MONETARY-012] mainnet treasury roles map to canonical FIP-101/FIP-1
     const legacy = legacyPreDaoTreasuryRecipient(role);
     const recipient = legacy.recipient;
     assert.equal(recipient.display_id, expectedPreDao[role]);
-    // Canonical KoalaBear FIP-101 pins MUST pass strict KoalaBear validation & forts2: round-trip!
-    assert.deepEqual(validateKoalaTreasuryRecipient(recipient), recipient);
+    // Historical pre-DAO forts2: pins pass with allowRetiredPreDaoFixture opt-in & forts2: round-trip
+    assert.deepEqual(validateKoalaTreasuryRecipient(recipient, { allowRetiredPreDaoFixture: true }), recipient);
     const text = encodeShieldedAddressV2(recipient);
     assert.match(text, /^forts2:[A-Za-z0-9_-]{1627}$/);
-    assert.deepEqual(decodeShieldedAddress(text), recipient);
+    assert.throws(() => decodeShieldedAddress(text), /rejected on Protocol V16/);
+    assert.deepEqual(decodeShieldedAddress(text, { allowLegacyMlKem768: true }), recipient);
     spends.add(bytesToHex(Uint8Array.from(recipient.spend_pk)));
     views.add(bytesToHex(Uint8Array.from(recipient.viewing_ek)));
     recipient.spend_pk.fill(0);
@@ -408,9 +410,10 @@ test("[A14 + MONETARY-012] mainnet treasury roles map to canonical FIP-101/FIP-1
   }
   assert.equal(spends.size, 4);
   assert.equal(views.size, 4);
-  // Active mainnet shielded recipient is grexie_treasury; DAO-governed roles reject unless explicit pre-DAO opt-in
+  // Active mainnet shielded recipient is FIP-118 ML-KEM-1024 grexie_treasury; DAO-governed roles reject unless explicit pre-DAO opt-in
   const grexieActive = mainnetTreasuryRecipient("grexie_treasury");
-  assert.equal(grexieActive.display_id, expectedPreDao.grexie_treasury);
+  assert.equal(grexieActive.display_id, "fort10ukha7h8v58fdj3fp4dyjglaqd9v5zq6ncxswyj8rraf8cvks6xs8lpw5d");
+  assert.equal(grexieActive.viewing_ek.length, 1568);
   assert.throws(() => mainnetTreasuryRecipient("ecosystem_grants"), /Fortitude Grants DAO/);
   assert.throws(() => mainnetTreasuryRecipient("sponsored_transactions"), /Fortitude Grants DAO/);
   assert.equal(
@@ -429,17 +432,17 @@ test("[A14 + MONETARY-012] mainnet treasury roles map to canonical FIP-101/FIP-1
 test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & decodeShieldedAddress + V5 wallet release check", async () => {
   await initFortZk();
 
-  const GREXIE_TREASURY = encodeShieldedAddressV2(mainnetTreasuryRecipient("grexie_treasury"));
+  const GREXIE_TREASURY = encodeShieldedAddressV3(mainnetTreasuryRecipient("grexie_treasury"));
   const decodedTreasury = decodeShieldedAddress(GREXIE_TREASURY);
-  assert.equal(encodeShieldedAddressV2(decodedTreasury), GREXIE_TREASURY);
+  assert.equal(encodeShieldedAddressV3(decodedTreasury), GREXIE_TREASURY);
   assert.deepEqual(decodeShieldedAddress(JSON.stringify(decodedTreasury)), decodedTreasury);
   const keys = {spend_pk: decodedTreasury.spend_pk, viewing_ek: decodedTreasury.viewing_ek};
   assert.deepEqual(decodeShieldedAddress(JSON.stringify(keys)), decodedTreasury);
   // @ts-expect-error Untyped callers must provide the display ID when encoding.
-  assert.throws(() => encodeShieldedAddress(keys), /display ID/);
+  assert.throws(() => encodeShieldedAddressV3(keys), /display ID/);
   const wrong = {...decodedTreasury, display_id: "fort1wrong"};
   assert.throws(() => decodeShieldedAddress(JSON.stringify(wrong)), /display ID/);
-  assert.throws(() => encodeShieldedAddress(wrong), /display ID/);
+  assert.throws(() => encodeShieldedAddressV3(wrong), /display ID/);
   assert.throws(() => decodeShieldedAddress(GREXIE_TREASURY + "=="));
   for (const first of [-1, 256, true, "0", 0.5, null]) {
     const spend_pk = [first, ...decodedTreasury.spend_pk.slice(1)];
@@ -447,15 +450,15 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
       decodeShieldedAddress(JSON.stringify({spend_pk, viewing_ek: decodedTreasury.viewing_ek}))
     );
   }
-  assert.throws(() => encodeShieldedAddress({...decodedTreasury, viewing_ek: Array(1184).fill(255)}));
-  assert.throws(() => encodeShieldedAddress({...decodedTreasury, spend_pk: Array(32).fill(255)}));
+  assert.throws(() => encodeShieldedAddressV3({...decodedTreasury, viewing_ek: Array(1568).fill(255)}));
+  assert.throws(() => encodeShieldedAddressV3({...decodedTreasury, spend_pk: Array(32).fill(255)}));
   assert.equal(
     decodedTreasury.display_id,
-    "fort1g4cksmed4xdl9hlzegpa7c5ns6lwq2cw7qtqe8mcdxytlg8r5nystpsduq"
+    "fort10ukha7h8v58fdj3fp4dyjglaqd9v5zq6ncxswyj8rraf8cvks6xs8lpw5d"
   );
   assert.equal(
     bytesToHex(new Uint8Array(decodedTreasury.spend_pk)),
-    "7e147357b39ba3571e1a360301d0f621c554d0605d5bc375a9de904c49d71b0d"
+    "4d2252453ed5442f12868062cf6a756f83848c11346af216fb3222301e9ccf06"
   );
 
   // WebAuthnPrfWallet.shieldedPaymentAddress MUST derive canonical KoalaBear keys matching decodeShieldedAddress & Rust!
@@ -463,7 +466,7 @@ test("[A14 + A05] Grexie treasury display_id parity across WebAuthnPrfWallet & d
   const direct = w.shieldedPaymentAddress;
   assert.equal(isCanonicalKoalaSpendPk(Uint8Array.from(direct.spend_pk)), true);
   assert.deepEqual(validateKoalaTreasuryRecipient(direct), direct);
-  const roundTripped = decodeShieldedAddress(encodeShieldedAddress(direct));
+  const roundTripped = decodeShieldedAddress(encodeShieldedAddressV3(direct));
   assert.equal(
     direct.display_id,
     roundTripped.display_id,
@@ -1873,12 +1876,12 @@ test("[v0.5.1 LIB-C03 + LIB-M02 + LIB-L01] forts2: checksum, hexToBytes/u32le/u6
   const w = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x91), 0);
   const wOther = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x92), 0);
 
-  // forts2: checksummed address round-trip & single-char tamper rejection
+  // forts3: FIP-118 ML-KEM-1024 checksummed address round-trip & single-char tamper rejection
   const pay = w.shieldedPaymentAddress;
-  const f2 = encodeShieldedAddressV2(pay);
-  assert.match(f2, /^forts2:[A-Za-z0-9_-]{1627}$/);
-  assert.deepEqual(decodeShieldedAddress(f2), pay);
-  const tampered = f2.slice(0, -1) + (f2.endsWith("A") ? "B" : "A");
+  const f3 = encodeShieldedAddressV3(pay);
+  assert.match(f3, /^forts3:[A-Za-z0-9_-]{2140}$/);
+  assert.deepEqual(decodeShieldedAddress(f3), pay);
+  const tampered = f3.slice(0, -1) + (f3.endsWith("A") ? "B" : "A");
   assert.throws(() => decodeShieldedAddress(tampered), /checksum|noncanonical/);
 
   // hexToBytes MUST reject non-hex characters
@@ -2213,13 +2216,13 @@ test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bi
   };
   assert.equal(verifyFinalityCertificate(badByteCert, 4314, [kp.address], 1), false);
 
-  // Post-audit LIB-06: tryOpenShieldedNote rejects spoofed non-native assetId by default
+  // Post-audit LIB-06: tryOpenShieldedNote rejects spoofed non-native assetId by default (FIP-118 ML-KEM-1024 v3)
   await initFortZk();
-  const { ml_kem768 } = await import("@noble/post-quantum/ml-kem");
+  const { ml_kem1024 } = await import("@noble/post-quantum/ml-kem");
   const { sha3_256, shake256 } = await import("@noble/hashes/sha3");
   const wSpoof = WebAuthnPrfWallet.fromMasterSecret(fill32(0x77), 0);
   const payAddr = wSpoof.shieldedPaymentAddress;
-  const { cipherText: kemCt, sharedSecret } = ml_kem768.encapsulate(Uint8Array.from(payAddr.viewing_ek));
+  const { cipherText: kemCt, sharedSecret } = ml_kem1024.encapsulate(Uint8Array.from(payAddr.viewing_ek));
   const spoofAsset = fill32(0xab);
   const blinding = fill32(0xcd);
   const memo = new Uint8Array(64);
@@ -2235,15 +2238,17 @@ test("[v0.5.2 LIB-01..LIB-07] Wasm SHA-256 pinning, committee invariants, SMT bi
     for (const p of ps) { out.set(p, o); o += p.length; }
     return out;
   };
-  const ks = shake256(concatLocal(teLocal.encode("fort:enc:v1:"), sharedSecret), { dkLen: 144 });
+  const kemTag = new Uint8Array([2]);
+  const ks = shake256(concatLocal(teLocal.encode("fort:enc:v3:"), kemTag, sharedSecret, kemCt), { dkLen: 144 });
   const ct = new Uint8Array(144);
   for (let i = 0; i < 144; i++) ct[i] = pt[i] ^ ks[i];
-  const etagH = sha3_256(concatLocal(teLocal.encode("fort:etag:v1:"), sharedSecret));
-  const mac = sha3_256(concatLocal(teLocal.encode("fort:mac:v1:"), sharedSecret, kemCt, ct));
+  const etagH = sha3_256(concatLocal(teLocal.encode("fort:etag:v3:"), kemTag, sharedSecret, kemCt));
+  const mac = sha3_256(concatLocal(teLocal.encode("fort:mac:v3:"), kemTag, sharedSecret, kemCt, ct));
   const spk = zkDeriveSpendPk(wSpoof.spendKey);
   const stealth = zkDeriveStealthPkHash(spk, sharedSecret, blinding);
   const spoofCommitment = zkNoteCommitment(1000n, stealth, spoofAsset, blinding);
   const spoofEnc = {
+    kem_alg: 2,
     kem_ciphertext: Array.from(kemCt),
     ephemeral_tag: [etagH[0], etagH[1], etagH[2], etagH[3]] as [number, number, number, number],
     ciphertext: Array.from(ct),

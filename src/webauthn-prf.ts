@@ -18,8 +18,9 @@ import {
   deriveShieldedDisplayId,
   FortKemKeypair,
   FortKeypair,
+  KEM_ALG_ML_KEM_1024,
   mlDsa65FromSeed,
-  mlKem768FromSeed,
+  mlKem1024FromSeed,
   shake256Xof,
   signPublicTx,
   TxBody,
@@ -30,18 +31,20 @@ import {
 } from "./crypto.js";
 import { isFortZkReady, resetFortZk, zkCallerTag, zkDeriveSpendPk } from "./shielded.js";
 
-/** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 (`[P1-08]`). */
+/** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 + FIP-118 (`[P1-08]`). */
 export const WEBAUTHN_PRF_DERIVATION_VERSION = "v1" as const;
 
 const te = new TextEncoder();
 const PRF_SALT_DOMAIN = te.encode("fortitude:webauthn:prf:v1");
 const DERIV_IDENTITY_DOMAIN = te.encode("fort:wallet:mldsa65:v1:");
-const DERIV_VIEWING_DOMAIN = te.encode("fort:wallet:mlkem768:v1:");
+const DERIV_VIEWING_DOMAIN = te.encode("fort:wallet:mlkem1024:v1:");
 const DERIV_SPEND_DOMAIN = te.encode("fort:wallet:spend:v1:");
 
 export interface ShieldedPaymentAddress {
+  /** FIP-118 KEM algorithm ID (`0x02` = ML-KEM-1024 for `forts3:`; `0x01` = legacy ML-KEM-768). */
+  kem_alg?: number;
   /**
-   * Non-payable visual identifier (`SHA3-256("fort:addr:v1:" || spend_pk || viewing_ek)`).
+   * Non-payable visual identifier (`SHA3-256("fort:addr:v1:" || 0x02 || spend_pk || viewing_ek)`).
    * Has NO ML-DSA-65 private key — never send funds to `display_id` (`SDK-008`).
    */
   display_id: string;
@@ -54,6 +57,7 @@ export interface ShieldedPaymentAddress {
  * where `spend_pk` and `viewing_ek` may be `"0x..."` hex strings, `Uint8Array`s, or `number[]` (`SDK-004`).
  */
 export interface ShieldedPaymentAddressWire {
+  kem_alg?: number;
   display_id?: string;
   spend_pk: number[] | Uint8Array | string;
   viewing_ek: number[] | Uint8Array | string;
@@ -169,7 +173,7 @@ export class WebAuthnPrfWallet {
       const spendKey = shake256Xof(spendInput, 32);
 
       const identity = mlDsa65FromSeed(idSeed);
-      const viewing = mlKem768FromSeed(viewSeed);
+      const viewing = mlKem1024FromSeed(viewSeed);
       return new WebAuthnPrfWallet(accountIndex, identity, viewing, spendKey, credentialId);
     } finally {
       idInput.fill(0);
@@ -371,7 +375,8 @@ export class WebAuthnPrfWallet {
     const spk = zkDeriveSpendPk(this.#spendKey);
     const ek = this.#viewing.encapsulationKey;
     return {
-      display_id: deriveShieldedDisplayId(spk, ek),
+      kem_alg: KEM_ALG_ML_KEM_1024,
+      display_id: deriveShieldedDisplayId(spk, ek, KEM_ALG_ML_KEM_1024),
       spend_pk: Array.from(spk),
       viewing_ek: Array.from(ek),
     };

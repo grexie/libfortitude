@@ -1,7 +1,16 @@
-import { bytesToHex, concatBytes, encodeFortAddress, hexToBytes, sha3256 } from "./crypto.js";
+import {
+  bytesToHex,
+  concatBytes,
+  encodeFortAddress,
+  hexToBytes,
+  ML_KEM_1024_EK_BYTES,
+  ML_KEM_768_EK_BYTES,
+  sha3256,
+} from "./crypto.js";
 import {
   decodeShieldedAddress,
   encodeShieldedAddressV2,
+  encodeShieldedAddressV3,
   isCanonicalKoalaSpendPk,
 } from "./shielded.js";
 import type { ShieldedPaymentAddress, ShieldedPaymentAddressWire } from "./webauthn-prf.js";
@@ -11,11 +20,11 @@ const te = new TextEncoder();
 
 /**
  * Status of `FIP-101-treasuries.json` pins:
- * Canonical FIP-101 / FIP-116 5-pool multi-horizon schedule (`fip101-dao-v2`) with KoalaBear
- * `forts2:` Grexie Development Treasury recipient (`index 0`, 10y) and 4 on-chain Fortitude Grants
- * DAO pools (`indices 1..=4`, 20y).
+ * Canonical FIP-101 / FIP-116 / FIP-118 5-pool multi-horizon schedule (`fip101-dao-v2`) with
+ * FIP-118 `ML-KEM-1024` `forts3:` Grexie Development Treasury recipient (`index 0`, 10y) and 4
+ * on-chain Fortitude Grants DAO pools (`indices 1..=4`, 20y).
  */
-export const FIP101_TREASURY_KEY_FORMAT = "koalabear-forts2-v1" as const;
+export const FIP101_TREASURY_KEY_FORMAT = "koalabear-forts3-mlkem1024-v1" as const;
 export const FIP101_SCHEDULE_VERSION = "fip101-dao-v2" as const;
 
 /** 10 nominal 365-day years in milliseconds (`grexie_treasury`, role `0`, matching `fort-state/src/vesting.rs::TERM_MS_10Y`). */
@@ -36,7 +45,7 @@ const ACTIVE_POOL_PINS = {
     termMs: VESTING_TERM_MS_10Y,
     beneficiaryKind: "shielded_wallet" as const,
     daoPoolId: null as null,
-    addressSha3256: "fa6ac04af6b0615190926da2f476bcbbca01f23ff48c102518f0e58c3f1cd16b",
+    addressSha3256: "535ab3f37381e9e7b6e9a9ebf19af5610c66eaae35eea4cc10617d578db6a99a",
   },
   ecosystem_grants: {
     roleIndex: 1,
@@ -69,7 +78,7 @@ const ACTIVE_POOL_PINS = {
 } as const;
 
 const LEGACY_PRE_DAO_PINS = {
-  grexie_treasury: [10_000_000, "fa6ac04af6b0615190926da2f476bcbbca01f23ff48c102518f0e58c3f1cd16b", false],
+  grexie_treasury: [10_000_000, "fa6ac04af6b0615190926da2f476bcbbca01f23ff48c102518f0e58c3f1cd16b", true],
   ecosystem_grants: [15_000_000, "0c48a1a1192295a5c9897cc01418d31d7eb572e889ba2bfddb9291f850cf3abd", true],
   community_adoption: [10_000_000, "0cf276457395f9dde3a7df98efba7f473d393709bf481506aa3e1645dd516c50", true],
   security_research: [5_000_000, "af11ae43bb0e5bbb4c0f785aa25f7b57e803c1ae3d119eb9b4f4623d6ffe3864", true],
@@ -161,7 +170,8 @@ function verifyWalletPinRecord(
     display_id: string;
     spend_pk: string;
   },
-  expectedDigest: string
+  expectedDigest: string,
+  legacyForts2 = false
 ): ShieldedPaymentAddress {
   if (
     record.address_sha3_256 !== expectedDigest ||
@@ -169,9 +179,14 @@ function verifyWalletPinRecord(
   ) {
     throw new Error("wrong FIP-101 recipient digest");
   }
-  const recipient = decodeShieldedAddress(record.address);
+  const recipient = decodeShieldedAddress(record.address, {
+    allowLegacyMlKem768: legacyForts2,
+  });
+  const roundtrip = legacyForts2
+    ? encodeShieldedAddressV2(recipient)
+    : encodeShieldedAddressV3(recipient);
   if (
-    encodeShieldedAddressV2(recipient) !== record.address ||
+    roundtrip !== record.address ||
     recipient.display_id !== record.display_id ||
     bytesToHex(Uint8Array.from(recipient.spend_pk)) !== record.spend_pk
   ) {
@@ -316,7 +331,7 @@ export function legacyPreDaoTreasuryRecipient(
   ) {
     throw new Error("wrong historical FIP-101 pre-DAO recipient or cap");
   }
-  const recipient = verifyWalletPinRecord(record, digest);
+  const recipient = verifyWalletPinRecord(record, digest, true);
   return {
     historicalScope: "pre-dao-v0.7-ceremony-retired-for-mainnet-4134",
     role,
@@ -408,7 +423,18 @@ export function validateKoalaTreasuryRecipient(
     throw new Error("invalid treasury recipient spend_pk");
   }
   const spk = normalizeFixedKeyBytes(recipient.spend_pk, 32, "spend_pk");
-  const ek = normalizeFixedKeyBytes(recipient.viewing_ek, 1184, "viewing_ek");
+  const allowLegacy = options?.allowRetiredPreDaoFixture === true;
+  const rawEkLen =
+    recipient.viewing_ek instanceof Uint8Array
+      ? recipient.viewing_ek.length
+      : Array.isArray(recipient.viewing_ek)
+        ? recipient.viewing_ek.length
+        : typeof recipient.viewing_ek === "string"
+          ? recipient.viewing_ek.trim().replace(/^0x/i, "").length / 2
+          : -1;
+  const expectedEkLen =
+    allowLegacy && rawEkLen === ML_KEM_768_EK_BYTES ? ML_KEM_768_EK_BYTES : ML_KEM_1024_EK_BYTES;
+  const ek = normalizeFixedKeyBytes(recipient.viewing_ek, expectedEkLen, "viewing_ek");
   if (!isCanonicalKoalaSpendPk(spk)) {
     throw new Error(
       "treasury recipient spend_pk is not canonical Protocol V8 KoalaBear (legacy Goldilocks key requires custody re-derivation)"
@@ -421,8 +447,10 @@ export function validateKoalaTreasuryRecipient(
   if (recipient.display_id !== undefined) {
     normalizedPayload.display_id = recipient.display_id;
   }
-  // Re-validate full canonical KoalaBear payment address (display_id + ML-KEM-768 ek + KoalaBear spend_pk)
-  return decodeShieldedAddress(JSON.stringify(normalizedPayload));
+  // Re-validate full canonical KoalaBear payment address (display_id + ML-KEM-1024 ek + KoalaBear spend_pk)
+  return decodeShieldedAddress(JSON.stringify(normalizedPayload), {
+    allowLegacyMlKem768: allowLegacy,
+  });
 }
 
 /**

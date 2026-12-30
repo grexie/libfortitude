@@ -12,9 +12,10 @@
  */
 
 import { sha256 } from "@noble/hashes/sha2";
-import { ml_kem768 } from "@noble/post-quantum/ml-kem";
+import { ml_kem768, ml_kem1024 } from "@noble/post-quantum/ml-kem";
 import { FIXED_FORT_FEES, fixedResourceBaseFee } from "./economics.js";
 import {
+  ACTIVE_KEM_ALG,
   bytesToHex,
   concatBytes,
   decodeFortAddress,
@@ -24,6 +25,12 @@ import {
   encodeFortAddress,
   FortKeypair,
   hexToBytes,
+  KEM_ALG_ML_KEM_1024,
+  KEM_ALG_ML_KEM_768,
+  ML_KEM_1024_CT_BYTES,
+  ML_KEM_1024_EK_BYTES,
+  ML_KEM_768_CT_BYTES,
+  ML_KEM_768_EK_BYTES,
   sha3256,
   shake256Xof,
   signMlDsa65,
@@ -94,20 +101,30 @@ export const CALLER_TAG_AUTH_L2_PROGRAM = {
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "bc71ac6d9cccfc0d164343a2e22147599f7ed914cbef0d213f78a166ec65961b";
+  "8062dff48cc7103a81b7cae26366ebaa282ceb16edab8b21a7a80395481cb417";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
 const ACL_DOMAIN = te.encode("fort:tx:acl:v1:");
 const ENC_NOTE_SINGLE_DOMAIN = te.encode("fort:enc-note:v1:");
+const ENC_NOTE_SINGLE_DOMAIN_V2 = te.encode("fort:enc-note:v2:");
 const ENC_NOTES_HASH_DOMAIN = te.encode("fort:enc-notes:v1:");
 const ETAG_DOMAIN = te.encode("fort:etag:v1:");
 const ENC_KEY_DOMAIN = te.encode("fort:enc:v1:");
 const MAC_DOMAIN = te.encode("fort:mac:v1:");
+const ETAG_DOMAIN_V3 = te.encode("fort:etag:v3:");
+const ENC_KEY_DOMAIN_V3 = te.encode("fort:enc:v3:");
+const MAC_DOMAIN_V3 = te.encode("fort:mac:v3:");
+const ETAG_DOMAIN_V4 = te.encode("fort:etag:v4:");
+const ENC_KEY_DOMAIN_V4 = te.encode("fort:enc:v4:");
+const MAC_DOMAIN_V4 = te.encode("fort:mac:v4:");
 const PROOF_CHALLENGE_DOMAIN = te.encode("fort:zk:fs:v2:");
 const FORTS2_CHECKSUM_DOMAIN = te.encode("fort:forts2:v1:");
+const FORTS3_CHECKSUM_DOMAIN = te.encode("fort:forts3:v1:");
 
 export interface EncryptedNote {
+  /** Explicit FIP-118 KEM algorithm header ID (`0x02` = ML-KEM-1024 on V16+; `0x01` = legacy ML-KEM-768). */
+  kem_alg?: number;
   kem_ciphertext: number[];
   ephemeral_tag: [number, number, number, number];
   ciphertext: number[];
@@ -731,16 +748,30 @@ export interface ShieldedAddressOptions {
    * Disabled by default so Protocol V8 KoalaBear canonicality (`isCanonicalKoalaSpendPk`) is enforced.
    */
   allowLegacyGoldilocks?: boolean;
+  /**
+   * Opt-in ONLY for reading historical pre-V16 ML-KEM-768 (`forts2:`/`forts1:`) archives and
+   * retired pre-DAO manifests. Disabled by default per FIP-118 §3/§4 so Protocol V16 wallets
+   * strictly reject legacy `forts2:`/`forts1:` addresses and never send funds to undecryptable targets.
+   */
+  allowLegacyMlKem768?: boolean;
+}
+
+function validateMlKemEkCanonical(ek: Uint8Array, nttBytes: number): void {
+  for (let i = 0; i < nttBytes; i += 3) {
+    const a = ek[i] | ((ek[i + 1] & 15) << 8);
+    const b = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
+    if (a >= 3329 || b >= 3329) throw new Error("noncanonical viewing key");
+  }
 }
 
 function checkedAddress(
   spend: unknown,
   viewing: unknown,
   supplied?: unknown,
-  opts?: ShieldedAddressOptions
+  opts?: ShieldedAddressOptions,
+  suppliedKemAlg?: number
 ): ShieldedPaymentAddress {
   const spk = publicBytes(spend, 32);
-  const ek = publicBytes(viewing, 1184);
   if (opts?.allowLegacyGoldilocks) {
     const lanes = new DataView(spk.buffer, spk.byteOffset, 32);
     for (let offset = 0; offset < 32; offset += 8) {
@@ -751,29 +782,82 @@ function checkedAddress(
   } else if (!isCanonicalKoalaSpendPk(spk)) {
     throw new Error("noncanonical KoalaBear spend key");
   }
-  // ML-KEM-768 encodes two coefficients in each three bytes, then 32 seed bytes.
-  for (let i = 0; i < 1152; i += 3) {
-    const a = ek[i] | ((ek[i + 1] & 15) << 8);
-    const b = (ek[i + 1] >> 4) | (ek[i + 2] << 4);
-    if (a >= 3329 || b >= 3329) throw new Error("noncanonical viewing key");
+
+  // Determine whether this is FIP-118 ML-KEM-1024 (1,568 B) or legacy ML-KEM-768 (1,184 B)
+  const rawLen =
+    viewing instanceof Uint8Array
+      ? viewing.length
+      : Array.isArray(viewing)
+        ? viewing.length
+        : typeof viewing === "string"
+          ? viewing.trim().replace(/^0x/i, "").length / 2
+          : -1;
+  const effectiveAlg =
+    suppliedKemAlg ?? (rawLen === ML_KEM_1024_EK_BYTES ? KEM_ALG_ML_KEM_1024 : KEM_ALG_ML_KEM_768);
+
+  if (effectiveAlg === KEM_ALG_ML_KEM_1024) {
+    const ek = publicBytes(viewing, ML_KEM_1024_EK_BYTES);
+    // ML-KEM-1024 encodes k=4 polynomials (4 * 384 = 1,536 NTT bytes) + 32 seed bytes = 1,568 bytes.
+    validateMlKemEkCanonical(ek, 1536);
+    const display_id = deriveShieldedDisplayId(spk, ek, KEM_ALG_ML_KEM_1024);
+    if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
+    return { kem_alg: KEM_ALG_ML_KEM_1024, display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek) };
   }
-  const display_id = deriveShieldedDisplayId(spk, ek);
-  if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
-  return { display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek) };
+
+  if (effectiveAlg === KEM_ALG_ML_KEM_768) {
+    if (!opts?.allowLegacyMlKem768 && !opts?.allowLegacyGoldilocks) {
+      throw new Error(
+        "Legacy ML-KEM-768 (forts2:/forts1:) shielded address rejected on Protocol V16 (FIP-118 requires ML-KEM-1024 forts3:)"
+      );
+    }
+    const ek = publicBytes(viewing, ML_KEM_768_EK_BYTES);
+    // ML-KEM-768 encodes k=3 polynomials (3 * 384 = 1,152 NTT bytes) + 32 seed bytes = 1,184 bytes.
+    validateMlKemEkCanonical(ek, 1152);
+    const display_id = deriveShieldedDisplayId(spk, ek, KEM_ALG_ML_KEM_768);
+    if (supplied !== undefined && supplied !== display_id) throw new Error("display ID mismatch");
+    return { kem_alg: KEM_ALG_ML_KEM_768, display_id, spend_pk: Array.from(spk), viewing_ek: Array.from(ek) };
+  }
+
+  throw new Error(`Unsupported FIP-118 KEM algorithm ID: ${effectiveAlg}`);
 }
 
-/** Encode the two public keys using unpadded base64url (`forts1:...`). */
+/**
+ * Encode a canonical Protocol V16+ FIP-118 `ML-KEM-1024` checksummed receiving address (`forts3:...`):
+ * `forts3:<base64url(0x02 || spend_pk[32] || viewing_ek[1568] || sha3_256("fort:forts3:v1:" || pub)[0..4])>` (2,147 chars).
+ */
+export function encodeShieldedAddressV3(
+  addr: ShieldedPaymentAddress | (ShieldedPaymentAddressWire & { display_id: string }),
+  opts?: ShieldedAddressOptions
+): string {
+  if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
+  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id, opts, KEM_ALG_ML_KEM_1024);
+  const pub = concatBytes(
+    new Uint8Array([KEM_ALG_ML_KEM_1024]),
+    Uint8Array.from(a.spend_pk),
+    Uint8Array.from(a.viewing_ek)
+  );
+  const checksum = sha3256(concatBytes(FORTS3_CHECKSUM_DOMAIN, pub)).slice(0, 4);
+  return "forts3:" + bytesToBase64Url(concatBytes(pub, checksum));
+}
+
+/** Encode legacy unpadded base64url (`forts1:...`) for historical ML-KEM-768 records. */
 export function encodeShieldedAddress(
   addr: ShieldedPaymentAddress | (ShieldedPaymentAddressWire & { display_id: string }),
   opts?: ShieldedAddressOptions
 ): string {
   if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
-  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id, opts);
+  const a = checkedAddress(
+    addr.spend_pk,
+    addr.viewing_ek,
+    addr.display_id,
+    { ...opts, allowLegacyMlKem768: true },
+    KEM_ALG_ML_KEM_768
+  );
   return "forts1:" + bytesToBase64Url(concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek)));
 }
 
 /**
- * Encode a checksummed Protocol V8 receiving address (`forts2:...`) matching `fort-crypto`:
+ * Encode a legacy Protocol V8–V15 ML-KEM-768 checksummed receiving address (`forts2:...`):
  * `forts2:<base64url(public || sha3_256("fort:forts2:v1:" || public)[0..4])>`.
  */
 export function encodeShieldedAddressV2(
@@ -781,19 +865,52 @@ export function encodeShieldedAddressV2(
   opts?: ShieldedAddressOptions
 ): string {
   if (typeof addr?.display_id !== "string") throw new Error("missing display ID");
-  const a = checkedAddress(addr.spend_pk, addr.viewing_ek, addr.display_id, opts);
+  const a = checkedAddress(
+    addr.spend_pk,
+    addr.viewing_ek,
+    addr.display_id,
+    { ...opts, allowLegacyMlKem768: true },
+    KEM_ALG_ML_KEM_768
+  );
   const pub = concatBytes(Uint8Array.from(a.spend_pk), Uint8Array.from(a.viewing_ek));
   const checksum = sha3256(concatBytes(FORTS2_CHECKSUM_DOMAIN, pub)).slice(0, 4);
   return "forts2:" + bytesToBase64Url(concatBytes(pub, checksum));
 }
 
-/** Decode a canonical receiving address (`forts2:...`, `forts1:...`) or validate a public JSON record. */
+/**
+ * Decode a canonical receiving address (`forts3:...` FIP-118 ML-KEM-1024; legacy `forts2:`/`forts1:`
+ * rejected by default on Protocol V16 unless `opts.allowLegacyMlKem768` is set) or validate a public JSON record.
+ */
 export function decodeShieldedAddress(
   input: string,
   opts?: ShieldedAddressOptions
 ): ShieldedPaymentAddress {
   const trimmed = input.trim();
+  if (trimmed.startsWith("forts3:")) {
+    if (!/^forts3:[A-Za-z0-9_-]{2140}$/.test(trimmed)) throw new Error("invalid forts3: address");
+    const body = trimmed.slice(7);
+    const raw = base64UrlToBytes(body);
+    if (raw.length !== 1605 || bytesToBase64Url(raw) !== body) {
+      throw new Error("noncanonical forts3: address encoding");
+    }
+    const pub = raw.slice(0, 1601);
+    const suppliedChecksum = raw.slice(1601, 1605);
+    const expectedChecksum = sha3256(concatBytes(FORTS3_CHECKSUM_DOMAIN, pub)).slice(0, 4);
+    if (!bytesEqual(suppliedChecksum, expectedChecksum)) {
+      throw new Error("forts3: address checksum mismatch");
+    }
+    const kemAlg = pub[0];
+    if (kemAlg !== KEM_ALG_ML_KEM_1024) {
+      throw new Error(`unsupported forts3: KEM algorithm ID 0x${kemAlg.toString(16)} (expected 0x02 ML-KEM-1024)`);
+    }
+    return checkedAddress(pub.slice(1, 33), pub.slice(33, 1601), undefined, opts, KEM_ALG_ML_KEM_1024);
+  }
   if (trimmed.startsWith("forts2:")) {
+    if (!opts?.allowLegacyMlKem768 && !opts?.allowLegacyGoldilocks) {
+      throw new Error(
+        "Legacy forts2: (ML-KEM-768) address is rejected on Protocol V16; request a FIP-118 ML-KEM-1024 forts3: address"
+      );
+    }
     if (!/^forts2:[A-Za-z0-9_-]{1627}$/.test(trimmed)) throw new Error("invalid forts2: address");
     const body = trimmed.slice(7);
     const raw = base64UrlToBytes(body);
@@ -806,27 +923,32 @@ export function decodeShieldedAddress(
     if (!bytesEqual(suppliedChecksum, expectedChecksum)) {
       throw new Error("forts2: address checksum mismatch");
     }
-    return checkedAddress(pub.slice(0, 32), pub.slice(32), undefined, opts);
+    return checkedAddress(pub.slice(0, 32), pub.slice(32), undefined, opts, KEM_ALG_ML_KEM_768);
   }
   if (trimmed.startsWith("forts1:")) {
+    if (!opts?.allowLegacyMlKem768 && !opts?.allowLegacyGoldilocks) {
+      throw new Error(
+        "Legacy forts1: address is rejected on Protocol V16; request a FIP-118 ML-KEM-1024 forts3: address"
+      );
+    }
     if (!/^forts1:[A-Za-z0-9_-]{1622}$/.test(trimmed)) throw new Error("invalid forts1: address");
     const body = trimmed.slice(7);
     const raw = base64UrlToBytes(body);
     if (bytesToBase64Url(raw) !== body) throw new Error("noncanonical address encoding");
-    return checkedAddress(raw.slice(0, 32), raw.slice(32), undefined, opts);
+    return checkedAddress(raw.slice(0, 32), raw.slice(32), undefined, opts, KEM_ALG_ML_KEM_768);
   }
   if (trimmed.startsWith("{")) {
     const a = JSON.parse(trimmed);
-    return checkedAddress(a.spend_pk, a.viewing_ek, a.display_id, opts);
+    return checkedAddress(a.spend_pk, a.viewing_ek, a.display_id, opts, a.kem_alg);
   }
-  throw new Error("Expected a shielded payment address (forts2:... or forts1:...)");
+  throw new Error("Expected a FIP-118 shielded payment address (forts3:...)");
 }
 
 // ================================================================================================
-// ML-KEM-768 Encrypted Notes (Bit-for-Bit Identical to fort-crypto/src/privacy.rs)
+// FIP-118 ML-KEM-1024 Encrypted Notes (Bit-for-Bit Identical to fort-crypto/src/privacy.rs)
 // ================================================================================================
 
-function deriveEphemeralTag(sharedSecret: Uint8Array): [number, number, number, number] {
+function deriveEphemeralTagV1(sharedSecret: Uint8Array): [number, number, number, number] {
   const input = concatBytes(ETAG_DOMAIN, sharedSecret);
   try {
     const h = sha3256(input);
@@ -836,7 +958,7 @@ function deriveEphemeralTag(sharedSecret: Uint8Array): [number, number, number, 
   }
 }
 
-function deriveKeystream(sharedSecret: Uint8Array, len: number): Uint8Array {
+function deriveKeystreamV1(sharedSecret: Uint8Array, len: number): Uint8Array {
   const input = concatBytes(ENC_KEY_DOMAIN, sharedSecret);
   try {
     return shake256Xof(input, len);
@@ -845,7 +967,7 @@ function deriveKeystream(sharedSecret: Uint8Array, len: number): Uint8Array {
   }
 }
 
-function computeNoteMac(
+function computeNoteMacV1(
   sharedSecret: Uint8Array,
   kemCt: Uint8Array,
   ciphertext: Uint8Array
@@ -858,11 +980,124 @@ function computeNoteMac(
   }
 }
 
+function deriveEphemeralTagV3(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  kemCt: Uint8Array
+): [number, number, number, number] {
+  const input = concatBytes(ETAG_DOMAIN_V3, new Uint8Array([kemAlg]), sharedSecret, kemCt);
+  try {
+    const h = sha3256(input);
+    return [h[0], h[1], h[2], h[3]];
+  } finally {
+    input.fill(0);
+  }
+}
+
+function deriveKeystreamV3(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  kemCt: Uint8Array,
+  len: number
+): Uint8Array {
+  const input = concatBytes(ENC_KEY_DOMAIN_V3, new Uint8Array([kemAlg]), sharedSecret, kemCt);
+  try {
+    return shake256Xof(input, len);
+  } finally {
+    input.fill(0);
+  }
+}
+
+function computeNoteMacV3(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  kemCt: Uint8Array,
+  ciphertext: Uint8Array
+): Uint8Array {
+  const input = concatBytes(MAC_DOMAIN_V3, new Uint8Array([kemAlg]), sharedSecret, kemCt, ciphertext);
+  try {
+    return sha3256(input);
+  } finally {
+    input.fill(0);
+  }
+}
+
+function deriveEphemeralTagV4(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  chainId: number,
+  noteCommitment: Uint8Array,
+  kemCt: Uint8Array
+): [number, number, number, number] {
+  const input = concatBytes(
+    ETAG_DOMAIN_V4,
+    new Uint8Array([kemAlg]),
+    sharedSecret,
+    u64le(chainId),
+    noteCommitment,
+    kemCt
+  );
+  try {
+    const h = sha3256(input);
+    return [h[0], h[1], h[2], h[3]];
+  } finally {
+    input.fill(0);
+  }
+}
+
+function deriveKeystreamV4(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  chainId: number,
+  noteCommitment: Uint8Array,
+  kemCt: Uint8Array,
+  len: number
+): Uint8Array {
+  const input = concatBytes(
+    ENC_KEY_DOMAIN_V4,
+    new Uint8Array([kemAlg]),
+    sharedSecret,
+    u64le(chainId),
+    noteCommitment,
+    kemCt
+  );
+  try {
+    return shake256Xof(input, len);
+  } finally {
+    input.fill(0);
+  }
+}
+
+function computeNoteMacV4(
+  kemAlg: number,
+  sharedSecret: Uint8Array,
+  chainId: number,
+  noteCommitment: Uint8Array,
+  kemCt: Uint8Array,
+  ciphertext: Uint8Array
+): Uint8Array {
+  const input = concatBytes(
+    MAC_DOMAIN_V4,
+    new Uint8Array([kemAlg]),
+    sharedSecret,
+    u64le(chainId),
+    noteCommitment,
+    kemCt,
+    ciphertext
+  );
+  try {
+    return sha3256(input);
+  } finally {
+    input.fill(0);
+  }
+}
+
 export function sealShieldedNote(
   recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire,
   value: bigint,
   assetId: Uint8Array = NATIVE_FORT_ASSET_ID,
-  memo: Uint8Array = new Uint8Array()
+  memo: Uint8Array = new Uint8Array(),
+  chainId?: number
 ): { note: ShieldedNote; encrypted: EncryptedNote } {
   if (value < 0n) {
     throw new Error("Shielded note value must be non-negative");
@@ -873,20 +1108,24 @@ export function sealShieldedNote(
   if (memo.length > 64) {
     throw new Error(`Shielded note memo exceeds 64-byte maximum (${memo.length} bytes)`);
   }
-  const viewingEk = publicBytes(recipient?.viewing_ek, 1184);
+  const viewingEk = publicBytes(recipient?.viewing_ek, ML_KEM_1024_EK_BYTES);
   const spendPk = publicBytes(recipient?.spend_pk, 32);
   if (!isCanonicalKoalaSpendPk(spendPk)) {
     throw new Error("recipient spend_pk is not a canonical Protocol V8 KoalaBear digest");
   }
-  const { cipherText: kemCt, sharedSecret } = ml_kem768.encapsulate(viewingEk);
+  const { cipherText: kemCt, sharedSecret } = ml_kem1024.encapsulate(viewingEk);
   const blinding = randomBytes32();
   const stealthPkHash = zkDeriveStealthPkHash(spendPk, sharedSecret, blinding);
+  const commitment = zkNoteCommitment(value, stealthPkHash, assetId, blinding);
 
   const paddedMemo = new Uint8Array(64);
   paddedMemo.set(memo);
 
   const plaintext = concatBytes(u128le(value), assetId, blinding, paddedMemo);
-  const keystream = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
+  const keystream =
+    chainId !== undefined
+      ? deriveKeystreamV4(KEM_ALG_ML_KEM_1024, sharedSecret, chainId, commitment, kemCt, FIXED_NOTE_PLAINTEXT_LEN)
+      : deriveKeystreamV3(KEM_ALG_ML_KEM_1024, sharedSecret, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
   const ciphertext = new Uint8Array(FIXED_NOTE_PLAINTEXT_LEN);
   try {
     for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) {
@@ -896,9 +1135,14 @@ export function sealShieldedNote(
     plaintext.fill(0);
     keystream.fill(0);
   }
-  const ephemeralTag = deriveEphemeralTag(sharedSecret);
-  const mac = computeNoteMac(sharedSecret, kemCt, ciphertext);
-  const commitment = zkNoteCommitment(value, stealthPkHash, assetId, blinding);
+  const ephemeralTag =
+    chainId !== undefined
+      ? deriveEphemeralTagV4(KEM_ALG_ML_KEM_1024, sharedSecret, chainId, commitment, kemCt)
+      : deriveEphemeralTagV3(KEM_ALG_ML_KEM_1024, sharedSecret, kemCt);
+  const mac =
+    chainId !== undefined
+      ? computeNoteMacV4(KEM_ALG_ML_KEM_1024, sharedSecret, chainId, commitment, kemCt, ciphertext)
+      : computeNoteMacV3(KEM_ALG_ML_KEM_1024, sharedSecret, kemCt, ciphertext);
 
   return {
     note: {
@@ -911,6 +1155,7 @@ export function sealShieldedNote(
       commitment,
     },
     encrypted: {
+      kem_alg: KEM_ALG_ML_KEM_1024,
       kem_ciphertext: Array.from(kemCt),
       ephemeral_tag: ephemeralTag,
       ciphertext: Array.from(ciphertext),
@@ -920,13 +1165,14 @@ export function sealShieldedNote(
 }
 
 /**
- * Exact byte length of a canonical FIP-115 `custody.emitSealedOutput` sealed envelope:
- * `stealth_pk_hash(32) || blinding(32) || kem_ciphertext(1088) || ephemeral_tag(4) || mac(32) || ciphertext(144) = 1332 bytes`.
+ * Exact byte length of a canonical FIP-115 + FIP-118 `custody.emitSealedOutput` sealed envelope:
+ * `stealth_pk_hash(32) || blinding(32) || kem_alg(1=0x02) || kem_ciphertext(1568) || ephemeral_tag(4) || mac(32) || ciphertext(144) = 1813 bytes`.
  */
-export const CUSTODY_SEALED_ENVELOPE_BYTES = 32 + 32 + 1088 + 4 + 32 + FIXED_NOTE_PLAINTEXT_LEN;
+export const CUSTODY_SEALED_ENVELOPE_BYTES =
+  32 + 32 + 1 + ML_KEM_1024_CT_BYTES + 4 + 32 + FIXED_NOTE_PLAINTEXT_LEN;
 
 export interface EncodedCustodySealedEnvelope {
-  /** Exact 1,332-byte canonical wire envelope accepted by Forlica `custody.emitSealedOutput(amount, envelope)`. */
+  /** Exact 1,813-byte canonical wire envelope accepted by Forlica `custody.emitSealedOutput(amount, envelope)`. */
   envelope: Uint8Array;
   /** Lowercase hex string (no `0x` prefix) of `envelope`. */
   envelopeHex: string;
@@ -937,9 +1183,9 @@ export interface EncodedCustodySealedEnvelope {
 }
 
 /**
- * Seals a fresh CSPRNG ML-KEM-768 shielded FORT output note for `recipient` (`forts2:...`, `forts1:...`,
- * or `ShieldedPaymentAddress`) and packs it into the exact 1,332-byte FIP-115 `custody.emitSealedOutput`
- * wire format (`stealth_pk_hash[32] || blinding[32] || kem_ct[1088] || ephemeral_tag[4] || mac[32] || ct[144]`).
+ * Seals a fresh CSPRNG FIP-118 ML-KEM-1024 shielded FORT output note for `recipient` (`forts3:...`
+ * or `ShieldedPaymentAddress`) and packs it into the exact 1,813-byte FIP-115 `custody.emitSealedOutput`
+ * wire format (`stealth_pk_hash[32] || blinding[32] || kem_alg[1=0x02] || kem_ct[1568] || ephemeral_tag[4] || mac[32] || ct[144]`).
  */
 export function encodeCustodySealedEnvelope(
   recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire | string,
@@ -955,10 +1201,23 @@ export function encodeCustodySealedEnvelope(
   const epTag = Uint8Array.from(encrypted.ephemeral_tag);
   const mac = Uint8Array.from(encrypted.mac);
   const ct = Uint8Array.from(encrypted.ciphertext);
-  if (kemCt.length !== 1088 || epTag.length !== 4 || mac.length !== 32 || ct.length !== FIXED_NOTE_PLAINTEXT_LEN) {
-    throw new Error("Internal error: sealed note component lengths do not match canonical FIP-115 layout");
+  if (
+    kemCt.length !== ML_KEM_1024_CT_BYTES ||
+    epTag.length !== 4 ||
+    mac.length !== 32 ||
+    ct.length !== FIXED_NOTE_PLAINTEXT_LEN
+  ) {
+    throw new Error("Internal error: sealed note component lengths do not match canonical FIP-115/FIP-118 layout");
   }
-  const envelope = concatBytes(note.stealth_pk_hash, note.blinding, kemCt, epTag, mac, ct);
+  const envelope = concatBytes(
+    note.stealth_pk_hash,
+    note.blinding,
+    new Uint8Array([KEM_ALG_ML_KEM_1024]),
+    kemCt,
+    epTag,
+    mac,
+    ct
+  );
   return {
     envelope,
     envelopeHex: bytesToHex(envelope),
@@ -969,13 +1228,14 @@ export function encodeCustodySealedEnvelope(
 }
 
 /**
- * Unpacks a 1,332-byte canonical FIP-115 `custody.emitSealedOutput` envelope into its constituent fields (`SDK-011`).
+ * Unpacks a 1,813-byte canonical FIP-115 + FIP-118 `custody.emitSealedOutput` envelope into its constituent fields (`SDK-011`).
  * Note: bytes `0..32` hold the one-time `stealthPkHash` (`zkDeriveStealthPkHash`), NOT static `spend_pk`.
  */
 export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
   /** One-time 32-byte `stealth_pk_hash` derived from recipient `spend_pk`, KEM `shared_secret`, and `blinding`. */
   stealthPkHash: Uint8Array;
   blinding: Uint8Array;
+  kemAlg: number;
   kemCiphertext: Uint8Array;
   ephemeralTag: [number, number, number, number];
   mac: Uint8Array;
@@ -990,23 +1250,32 @@ export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
   }
   const stealthPkHash = bytes.slice(0, 32);
   const blinding = bytes.slice(32, 64);
-  const kemCiphertext = bytes.slice(64, 1152);
+  const kemAlg = bytes[64];
+  if (kemAlg !== KEM_ALG_ML_KEM_1024) {
+    throw new Error(
+      `Invalid FIP-118 KEM algorithm ID 0x${kemAlg.toString(16)} in custody sealed envelope (expected 0x02 ML-KEM-1024)`
+    );
+  }
+  const kemCiphertext = bytes.slice(65, 65 + ML_KEM_1024_CT_BYTES);
+  const offTag = 65 + ML_KEM_1024_CT_BYTES; // 1633
   const ephemeralTag: [number, number, number, number] = [
-    bytes[1152],
-    bytes[1153],
-    bytes[1154],
-    bytes[1155],
+    bytes[offTag],
+    bytes[offTag + 1],
+    bytes[offTag + 2],
+    bytes[offTag + 3],
   ];
-  const mac = bytes.slice(1156, 1188);
-  const ciphertext = bytes.slice(1188, 1332);
+  const mac = bytes.slice(offTag + 4, offTag + 36);
+  const ciphertext = bytes.slice(offTag + 36, CUSTODY_SEALED_ENVELOPE_BYTES);
   return {
     stealthPkHash,
     blinding,
+    kemAlg,
     kemCiphertext,
     ephemeralTag,
     mac,
     ciphertext,
     encrypted: {
+      kem_alg: kemAlg,
       kem_ciphertext: Array.from(kemCiphertext),
       ephemeral_tag: ephemeralTag,
       mac: Array.from(mac),
@@ -1016,12 +1285,13 @@ export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
 }
 
 export function sealDecoyNote(): { note: ShieldedNote; encrypted: EncryptedNote } {
-  const throwaway = ml_kem768.keygen();
+  const throwaway = ml_kem1024.keygen();
   const dummySpendKey = randomBytes32();
   try {
     const dummySpk = zkDeriveSpendPk(dummySpendKey);
     return sealShieldedNote(
       {
+        kem_alg: KEM_ALG_ML_KEM_1024,
         display_id: "fort1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqk3k93z",
         spend_pk: Array.from(dummySpk),
         viewing_ek: Array.from(throwaway.publicKey),
@@ -1042,6 +1312,8 @@ export interface TryOpenShieldedNoteOptions {
    * is rejected on Protocol V8 native shielded note scanning — `[LIB-06]`).
    */
   allowNonNative?: boolean;
+  /** Optional chain ID for attempting FIP-118 `v4` chain- and commitment-bound decryption first. */
+  chainId?: number;
 }
 
 function normalizeWireBytes(raw: number[] | Uint8Array | string, label: string): Uint8Array {
@@ -1083,22 +1355,62 @@ export function tryOpenShieldedNote(
     const epTag = normalizeWireBytes(encrypted.ephemeral_tag as number[] | Uint8Array | string, "ephemeral_tag");
     if (ct.length !== FIXED_NOTE_PLAINTEXT_LEN || epTag.length !== 4) return null;
 
-    sharedSecret = ml_kem768.decapsulate(kemCt, wallet.viewing.decapsulationKey);
-    const etag = deriveEphemeralTag(sharedSecret);
-    if (
-      etag[0] !== epTag[0] ||
-      etag[1] !== epTag[1] ||
-      etag[2] !== epTag[2] ||
-      etag[3] !== epTag[3]
-    ) {
+    const noteKemAlg = encrypted.kem_alg ?? (kemCt.length === ML_KEM_1024_CT_BYTES ? KEM_ALG_ML_KEM_1024 : KEM_ALG_ML_KEM_768);
+    if (noteKemAlg !== wallet.viewing.alg) return null;
+    if (noteKemAlg === KEM_ALG_ML_KEM_1024) {
+      if (kemCt.length !== ML_KEM_1024_CT_BYTES) return null;
+      sharedSecret = ml_kem1024.decapsulate(kemCt, wallet.viewing.decapsulationKey);
+      let matched = false;
+      if (opts?.chainId !== undefined) {
+        const etag4 = deriveEphemeralTagV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt);
+        if (
+          etag4[0] === epTag[0] &&
+          etag4[1] === epTag[1] &&
+          etag4[2] === epTag[2] &&
+          etag4[3] === epTag[3] &&
+          bytesEqual(computeNoteMacV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt, ct), mac)
+        ) {
+          ks = deriveKeystreamV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
+          matched = true;
+        }
+      }
+      if (!matched) {
+        const etag3 = deriveEphemeralTagV3(noteKemAlg, sharedSecret, kemCt);
+        if (
+          etag3[0] !== epTag[0] ||
+          etag3[1] !== epTag[1] ||
+          etag3[2] !== epTag[2] ||
+          etag3[3] !== epTag[3]
+        ) {
+          return null;
+        }
+        if (!bytesEqual(computeNoteMacV3(noteKemAlg, sharedSecret, kemCt, ct), mac)) {
+          return null;
+        }
+        ks = deriveKeystreamV3(noteKemAlg, sharedSecret, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
+      }
+    } else if (noteKemAlg === KEM_ALG_ML_KEM_768) {
+      if (kemCt.length !== ML_KEM_768_CT_BYTES) return null;
+      sharedSecret = ml_kem768.decapsulate(kemCt, wallet.viewing.decapsulationKey);
+      const etag = deriveEphemeralTagV1(sharedSecret);
+      if (
+        etag[0] !== epTag[0] ||
+        etag[1] !== epTag[1] ||
+        etag[2] !== epTag[2] ||
+        etag[3] !== epTag[3]
+      ) {
+        return null;
+      }
+      if (!bytesEqual(computeNoteMacV1(sharedSecret, kemCt, ct), mac)) {
+        return null;
+      }
+      ks = deriveKeystreamV1(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
+    } else {
       return null;
     }
-    if (!bytesEqual(computeNoteMac(sharedSecret, kemCt, ct), mac)) {
-      return null;
-    }
-    ks = deriveKeystream(sharedSecret, FIXED_NOTE_PLAINTEXT_LEN);
+
     pt = new Uint8Array(FIXED_NOTE_PLAINTEXT_LEN);
-    for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) pt[i] = ct[i] ^ ks[i];
+    for (let i = 0; i < FIXED_NOTE_PLAINTEXT_LEN; i++) pt[i] = ct[i] ^ ks![i];
 
     const value = decodeU128Le(pt.slice(0, 16));
     const assetId = pt.slice(16, 48);
@@ -1136,7 +1448,8 @@ export function tryOpenShieldedNote(
 
 export function scanOwnedNotes(
   wallet: WebAuthnPrfWallet,
-  records: ShieldedNoteRecord[]
+  records: ShieldedNoteRecord[],
+  opts?: TryOpenShieldedNoteOptions
 ): OwnedShieldedNote[] {
   wallet.assertNotZeroized();
   if (!isFortZkReady()) {
@@ -1145,7 +1458,7 @@ export function scanOwnedNotes(
   const owned: OwnedShieldedNote[] = [];
   for (const rec of records) {
     const cm = normalizeWireBytes(rec.commitment as number[] | Uint8Array | string, "commitment");
-    const note = tryOpenShieldedNote(wallet, cm, rec.encrypted_note);
+    const note = tryOpenShieldedNote(wallet, cm, rec.encrypted_note, opts);
     if (note) {
       const nf = zkNullifier(wallet.spendKey, note.commitment);
       owned.push({
@@ -1174,17 +1487,32 @@ function hashEncryptedNotes(notes: EncryptedNote[]): Uint8Array {
     const ct = normalizeWireBytes(n.ciphertext as number[] | Uint8Array | string, "ciphertext");
     const etag = normalizeWireBytes(n.ephemeral_tag as number[] | Uint8Array | string, "ephemeral_tag");
     const mac = normalizeWireBytes(n.mac as number[] | Uint8Array | string, "mac");
-    const h = sha3256(
-      concatBytes(
-        ENC_NOTE_SINGLE_DOMAIN,
-        u32le(kemCt.length),
-        kemCt,
-        etag,
-        u32le(ct.length),
-        ct,
-        mac
-      )
-    );
+    const kemAlg = n.kem_alg ?? (kemCt.length === ML_KEM_1024_CT_BYTES ? ACTIVE_KEM_ALG : KEM_ALG_ML_KEM_768);
+    const h =
+      kemAlg >= KEM_ALG_ML_KEM_1024
+        ? sha3256(
+            concatBytes(
+              ENC_NOTE_SINGLE_DOMAIN_V2,
+              new Uint8Array([kemAlg]),
+              u32le(kemCt.length),
+              kemCt,
+              etag,
+              u32le(ct.length),
+              ct,
+              mac
+            )
+          )
+        : sha3256(
+            concatBytes(
+              ENC_NOTE_SINGLE_DOMAIN,
+              u32le(kemCt.length),
+              kemCt,
+              etag,
+              u32le(ct.length),
+              ct,
+              mac
+            )
+          );
     chunks.push(h);
   }
   return sha3256(concatBytes(...chunks));
@@ -2459,7 +2787,8 @@ export function getWalletShieldedAddress(wallet: WebAuthnPrfWallet): ShieldedPay
   const spk = zkDeriveSpendPk(wallet.spendKey);
   const ek = wallet.viewing.encapsulationKey;
   return {
-    display_id: deriveShieldedDisplayId(spk, ek),
+    kem_alg: KEM_ALG_ML_KEM_1024,
+    display_id: deriveShieldedDisplayId(spk, ek, KEM_ALG_ML_KEM_1024),
     spend_pk: Array.from(spk),
     viewing_ek: Array.from(ek),
   };
