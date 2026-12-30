@@ -155,6 +155,9 @@ export const PROTOCOL_VERSION_V14_083 = 14;
 /** Protocol V15 (`v0.8.8`) `FIP-117` Native Deferred Execution (reserved consensus slots, upfront escrow, defer-only opcodes). */
 export const PROTOCOL_VERSION_V15_088 = 15;
 
+/** Protocol V16 (`v0.8.9`) Audit Hardening (`CONSENSUS-003`/`004`/`010`/`011`, `MONETARY-008`, `FORT101V` Grants DAO auto-vesting, `FIP-117` `timer` / `.cancel()` / `is-deferred-pending`). */
+export const PROTOCOL_VERSION_V16_089 = 16;
+
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
   if (!Number.isInteger(n) || n <= 0) return 1;

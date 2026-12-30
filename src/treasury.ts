@@ -47,21 +47,21 @@ const ACTIVE_POOL_PINS = {
   },
   community_adoption: {
     roleIndex: 2,
-    allocationFort: 5_000_000,
+    allocationFort: 6_000_000,
     termMs: VESTING_TERM_MS_20Y,
     beneficiaryKind: "grants_dao_pool" as const,
     daoPoolId: 2 as const,
   },
   security_research: {
     roleIndex: 3,
-    allocationFort: 5_000_000,
+    allocationFort: 7_000_000,
     termMs: VESTING_TERM_MS_20Y,
     beneficiaryKind: "grants_dao_pool" as const,
     daoPoolId: 3 as const,
   },
   sponsored_transactions: {
     roleIndex: 4,
-    allocationFort: 5_000_000,
+    allocationFort: 2_000_000,
     termMs: VESTING_TERM_MS_20Y,
     beneficiaryKind: "grants_dao_pool" as const,
     daoPoolId: 4 as const,
@@ -232,7 +232,7 @@ export type TreasuryPoolDestination =
       chainId: number;
       role: Exclude<MainnetTreasury, "grexie_treasury">;
       roleIndex: 1 | 2 | 3 | 4;
-      allocationFort: 15_000_000 | 5_000_000;
+      allocationFort: 15_000_000 | 6_000_000 | 7_000_000 | 2_000_000;
       termMs: typeof VESTING_TERM_MS_20Y;
       vestingContract: string;
       beneficiaryKind: "grants_dao_pool";
@@ -430,9 +430,9 @@ export function validateKoalaTreasuryRecipient(
  * in 18-decimal base units (`Codex SDK-001`, `MONETARY-012`), matching `fort-state/src/vesting.rs::vested`:
  * - `grexie_treasury` (role 0): 10M FORT, 10-year linear (`VESTING_TERM_MS_10Y`), 1M initial.
  * - `ecosystem_grants` (role 1): 15M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 1.5M initial -> DAO Pool 1.
- * - `community_adoption` (role 2): 5M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.5M initial -> DAO Pool 2.
- * - `security_research` (role 3): 5M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.5M initial -> DAO Pool 3.
- * - `sponsored_transactions` (role 4): 5M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.5M initial -> DAO Pool 4.
+ * - `community_adoption` (role 2): 6M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.6M initial -> DAO Pool 2.
+ * - `security_research` (role 3): 7M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.7M initial -> DAO Pool 3.
+ * - `sponsored_transactions` (role 4): 2M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.2M initial -> DAO Pool 4.
  */
 export function treasuryVesting(
   role: MainnetTreasury,

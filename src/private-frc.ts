@@ -259,7 +259,7 @@ function parseCanonicalDigest(v: Uint8Array | string, label = "digest"): Uint8Ar
 // `encodeFip4Bytes` is imported from `./abi.js`.
 
 /**
- * Encodes the trailing `zkProof` parameter on `FIP-114` Level 2 `shielded external` functions
+ * Encodes the trailing `zkProof` parameter on `FIP-114` Level 2 `external shielded` functions
  * using the canonical 4-byte `u32 LE` length prefix (`<= 196,608 B`).
  */
 export function encodeL2Proof(proof: Uint8Array): Uint8Array {
@@ -280,7 +280,7 @@ export type L2MerklePathStep = [currentIsRight: boolean, sibling: Uint8Array];
 
 /**
  * Exact client-side depth-20 KoalaBear Poseidon2-16 incremental Merkle tree mirroring
- * Forlica's on-chain `shielded mapping` tree bit-for-bit with O(20) inserts, O(1) root reads,
+ * Forlica's on-chain `noteset` tree bit-for-bit with O(20) inserts, O(1) root reads,
  * O(20) path generation, strict canonical leaf validation, and defensive buffer copies.
  */
 export class ShieldedMapTree {

@@ -1398,7 +1398,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.8.8");
+  assert.equal(pkg.version, "0.8.9");
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);
@@ -1438,10 +1438,10 @@ test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, buil
   const cpWasmPos = wasmScript.indexOf('cp "$BUILT_WASM" "$ROOT_DIR/wasm/fort_zk.wasm"');
   assert.ok(pinCheckPos > 0 && cpWasmPos > pinCheckPos, "build-wasm.sh must verify pin BEFORE overwriting wasm/fort_zk.wasm");
 
-  // README reflects v0.8.8 / Protocol V15 (no stale v0.5.4/v0.5.5 references)
+  // README reflects v0.8.9 / Protocol V16 (no stale v0.5.4/v0.5.5 references)
   const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8");
-  assert.ok(readme.includes("v0.8.8"));
-  assert.ok(readme.includes("Protocol V15"));
+  assert.ok(readme.includes("v0.8.9"));
+  assert.ok(readme.includes("Protocol V16"));
   assert.ok(!readme.includes("v0.5.4") && !readme.includes("v0.5.5"));
 });
 
@@ -1471,18 +1471,27 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
   assert.equal(eco10y.locked, 6_750_000n * unit);
   assert.equal(eco10y.daoPoolId, 1);
 
-  // Full 20y boundary for sponsored_transactions (5M, 20y, DAO Pool 4)
+  // Full 20y boundary for sponsored_transactions (2M, 20y, DAO Pool 4)
   assert.equal(treasuryVesting("sponsored_transactions", genesis, genesis - 1n).vested, 0n);
-  assert.equal(treasuryVesting("sponsored_transactions", genesis, genesis).vested, 500_000n * unit);
+  assert.equal(treasuryVesting("sponsored_transactions", genesis, genesis).vested, 200_000n * unit);
   const spBefore = treasuryVesting("sponsored_transactions", genesis, genesis + VESTING_TERM_MS_20Y - 1n);
-  assert.ok(spBefore.vested < 5_000_000n * unit);
+  assert.ok(spBefore.vested < 2_000_000n * unit);
   assert.equal(
     treasuryVesting("sponsored_transactions", genesis, genesis + VESTING_TERM_MS_20Y).vested,
-    5_000_000n * unit
+    2_000_000n * unit
   );
   assert.equal(
     treasuryVesting("sponsored_transactions", genesis, genesis + VESTING_TERM_MS_20Y + 1n).vested,
-    5_000_000n * unit
+    2_000_000n * unit
+  );
+  // Verify updated 6M Community & Adoption (Pool 2) and 7M Security & Research (Pool 3) caps
+  assert.equal(
+    treasuryVesting("community_adoption", genesis, genesis + VESTING_TERM_MS_20Y).vested,
+    6_000_000n * unit
+  );
+  assert.equal(
+    treasuryVesting("security_research", genesis, genesis + VESTING_TERM_MS_20Y).vested,
+    7_000_000n * unit
   );
 
   // Grexie Treasury stays 10M over 10y
