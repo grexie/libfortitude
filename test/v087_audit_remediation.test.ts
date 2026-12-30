@@ -1399,7 +1399,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.8.10");
+  assert.equal(pkg.version, "0.8.11");
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);
@@ -1642,7 +1642,7 @@ test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x797eaa0c/0x82f27f17)
   assert.equal(circuit.selector, "0x82f27f17");
   assert.equal(
     circuit.verifier_id_hex,
-    "8cf64c3b1ad09df90ac7e55e9cb7eca5d10cf1e3f406c3c333348000d7e1c46e"
+    "6ad8806042111d026fb91b8dbaae1e415907c1e726fb4a872b01e5a056256b7a"
   );
 
   const wallet = WebAuthnPrfWallet.fromMasterSecret(fill32(0xa1), 0);

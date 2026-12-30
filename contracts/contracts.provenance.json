@@ -1,8 +1,8 @@
 {
   "schema": "fortitude-contracts-provenance-v1",
   "fort_repo": "https://github.com/grexie/fortitude",
-  "fort_commit": "ff88f1e532bfa3ad274e2a5c583c818c6a8e28e0",
-  "forc_version": "forc 0.8.9",
+  "fort_commit": "06d32d75066c3ac28c4a3ba02423d69e3c4ea130",
+  "forc_version": "forc 0.8.11",
   "storage_mode": "slots",
   "build_script": "scripts/build-contracts.sh",
   "contracts": {
@@ -15,42 +15,42 @@
     "FRC34": {
       "source": "examples/forlica/FRC34.for",
       "solid": "contracts/FRC34.solid",
-      "solid_sha256": "9d6e9068c2f110a09331793287f8153cb6176cbfb02f30e5cbadbbf1b2295521",
+      "solid_sha256": "71e2c7aab7d538bbf9f7256097282f6dd63a21ce6b9af78f4aab378f5a377bad",
       "solid_bytes": 26097,
       "circuits": "src/circuits/FRC34.circuits.json",
-      "circuits_sha256": "d9e86c46810356a04dd66b4bea3ae8bc0e63e5308c24fed585131ee25fe5bab3"
+      "circuits_sha256": "a5a004753d60cc3c8a02f9be7ce7fb0b8d685cdd4fcb221d10073f779e406ca3"
     },
     "FRC734": {
       "source": "examples/forlica/FRC734.for",
       "solid": "contracts/FRC734.solid",
-      "solid_sha256": "a2e72cbdcc66c8565f03947a1756fc242696c7cb05deefa3a328e39734f23556",
+      "solid_sha256": "482d0b710e9bc522d6c4503a31603ff984f107eb5235549b59cf4ea691e317e3",
       "solid_bytes": 19512,
       "circuits": "src/circuits/FRC734.circuits.json",
-      "circuits_sha256": "8dc0938fae6329b148f59264ae461cdec1f01f8b06d0aa8b270cb5af201fd036"
+      "circuits_sha256": "bb51c9847635cce64231760832faa31492774b1f00ffc8119e7d86ec1898fe21"
     },
     "FRC3455": {
       "source": "examples/forlica/FRC3455.for",
       "solid": "contracts/FRC3455.solid",
-      "solid_sha256": "55b8a9f5b8a34804f69995f28442ba0cab2bea8d0427a3819451c137f3af6bcd",
+      "solid_sha256": "fe700a5a03b48894f06a01298460822b57e313c5e6074db02c853d8fab58a16d",
       "solid_bytes": 24980,
       "circuits": "src/circuits/FRC3455.circuits.json",
-      "circuits_sha256": "2f6881af7bbe50de633b7f0261fc548004392d251019a485123c2e275b913499"
+      "circuits_sha256": "3bd8a1c43787ed85d20e611b50c9655ac1ad3d6fbd41c62053a5942e99add099"
     },
     "FRC2634": {
       "source": "examples/forlica/FRC2634.for",
       "solid": "contracts/FRC2634.solid",
-      "solid_sha256": "9356e72c27394559854c7a1e7d3f353023088d269be1be81a66f479f02e50df7",
+      "solid_sha256": "b66505c9c706751e90be9697910b0442c83b791ffcd47e403aaefd7426e69678",
       "solid_bytes": 17701,
       "circuits": "src/circuits/FRC2634.circuits.json",
-      "circuits_sha256": "1271cccd0ad0ee9ddf923feeb7e88a4fbd47cc750b0a4ed2e4ec606d60d59b6d"
+      "circuits_sha256": "849f1fb6ce212640d592ad71d505558f9087e56966f4e9b5a2cf10733d62a537"
     },
     "FRC4634": {
       "source": "examples/forlica/FRC4634.for",
       "solid": "contracts/FRC4634.solid",
-      "solid_sha256": "3a3e8c2e73391dbb5312c029d5619bfb6c2cd2d9025abec68c7fad622e110e9a",
+      "solid_sha256": "fc158522cb0207a58af0c137bab89e63c48cbfa8dac2085bedeba816c3d621f5",
       "solid_bytes": 28613,
       "circuits": "src/circuits/FRC4634.circuits.json",
-      "circuits_sha256": "abd8fc5281c6bd2a3483475066f199b7e762cf33b9a4b6c7c3afa934df4d3ac3"
+      "circuits_sha256": "50505d2b7dae72a1b8f94dfac656eae571732711a02f26110290b65c61504a16"
     }
   },
   "extra_circuits": {
@@ -59,7 +59,7 @@
       "source_commit": "7934b92365eb351489293529572f57c71fe01f19",
       "source": "contracts/tokens/ScopedPermitFRC20.for",
       "circuits": "src/circuits/FRC2634ScopedPermit.circuits.json",
-      "circuits_sha256": "7502ddba939f9c6d97072e4fca4f612bea0c5a76454cf410d827411139d5c88c",
+      "circuits_sha256": "12c7572c48ece81cc2029d90fe884fdde9a8ca83af09977760d1a3e9398c977a",
       "circuits_bytes": 6597
     }
   }
