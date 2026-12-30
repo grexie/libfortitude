@@ -7,6 +7,7 @@ import {
   DEFAULT_CHAIN_ID,
   deriveFortAddress,
   hexToBytes,
+  MAINNET_CHAIN_ID,
   sha3256,
   stringifyJsonWithBigInt,
   TxEnvelope,
@@ -39,6 +40,13 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet-maranaia.fortitude.grexie.com";
 export const DEFAULT_MAINNET_RPC_URL = "https://rpc.mainnet.fortitude.grexie.com";
+
+/** Pinned Maranaia Testnet (`Chain 4314`) `GenesisDocument::canonical_hash()` (`PQ-004`). */
+export const MARANAIA_GENESIS_HASH =
+  "0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad" as const;
+
+/** Pinned Fortitude Mainnet (`Chain 4134`) genesis hash (`null` until Mainnet genesis ceremony; fail-closed on `4134` when omitted — `PQ-004`). */
+export const MAINNET_GENESIS_HASH: string | null = null;
 
 /**
  * Separately distributed pinned Fortitude v0.6.0 Testnet (Chain 4314, Protocol V10 Multi-Operator BFT
@@ -157,6 +165,9 @@ export const PROTOCOL_VERSION_V15_088 = 15;
 
 /** Protocol V16 (`v0.8.9`) Audit Hardening (`CONSENSUS-003`/`004`/`010`/`011`, `MONETARY-008`, `FORT101V` Grants DAO auto-vesting, `FIP-117` `timer` / `.cancel()` / `is-deferred-pending`). */
 export const PROTOCOL_VERSION_V16_089 = 16;
+
+/** Protocol V17 (`v0.9.0`) Hardening (`DEFERRED-001` Option 1 custody burn, `Batch1024` LogUp soundness, `FIP-106`/`107` Poseidon2 PoSt, `V17` `q=54` leaf proofs). */
+export const PROTOCOL_VERSION_V17_090 = 17;
 
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
@@ -791,7 +802,7 @@ export interface ReceiptVerificationResult {
 
 export interface VerifyReceiptOptions {
   expectedChainId?: number;
-  expectedGenesisHash?: Uint8Array;
+  expectedGenesisHash?: Uint8Array | string;
   /**
    * Required 32-byte hex transaction hash binding the verified receipt to the locally submitted
    * transaction (`Grok SDK-002`). Fails closed with `"tx_hash_mismatch"` if omitted or malformed.
@@ -886,13 +897,24 @@ export async function verifyReceiptDetailed(
     }
   }
 
+  let parsedGenesis: Uint8Array | undefined;
+  if (opts?.expectedGenesisHash !== undefined) {
+    try {
+      parsedGenesis = toCheckedBytes(opts.expectedGenesisHash, 32, "expectedGenesisHash");
+    } catch (e) {
+      return { status: "invalid", reason: (e as Error).message };
+    }
+  } else if (expectedChainId === MAINNET_CHAIN_ID && MAINNET_GENESIS_HASH === null) {
+    return { status: "invalid", reason: "expectedGenesisHash is required for Mainnet (chainId 4134)" };
+  }
+
   if (
     !verifyFinalityCertificate(
       activeCert,
       expectedChainId,
       Array.from(pinnedRoster),
       minQuorum,
-      opts.expectedGenesisHash
+      parsedGenesis
     )
   ) {
     return { status: "invalid", reason: "quorum FinalityCertificate failed ML-DSA-65 verification" };
@@ -945,13 +967,15 @@ export async function verifyReceiptAgainstCertificate(
   expectedTxHashHex: string,
   pinnedRoster: readonly string[] = FORTITUDE_TESTNET_ROSTER,
   minQuorum?: number,
-  expectedChainId = DEFAULT_CHAIN_ID
+  expectedChainId = DEFAULT_CHAIN_ID,
+  expectedGenesisHash?: Uint8Array | string
 ): Promise<boolean> {
   const res = await verifyReceiptDetailed(rpc, receipt, cert, {
     expectedChainId,
     expectedTxHashHex,
     pinnedRoster,
     minQuorum,
+    expectedGenesisHash,
   });
   return res.status === "verified";
 }
@@ -980,7 +1004,7 @@ export function finalityRejection(
   expectedChainId: number,
   trustedValidators: readonly string[],
   minQuorum?: number,
-  expectedGenesisHash?: Uint8Array
+  expectedGenesisHash?: Uint8Array | string
 ): FinalityRejection | null {
   if (!cert || typeof cert !== "object") return "encoding";
   if (cert.chain_id !== expectedChainId) return "chain";
@@ -993,11 +1017,18 @@ export function finalityRejection(
   const strictFloor = strictBftQuorum(trustedSet.size);
   const effectiveMinQuorum = minQuorum ?? strictFloor;
   if (!Number.isInteger(effectiveMinQuorum) || effectiveMinQuorum <= 0) return "threshold";
-  if (
-    expectedGenesisHash !== undefined &&
-    (!(expectedGenesisHash instanceof Uint8Array) || expectedGenesisHash.length !== 32)
-  ) {
-    return "encoding";
+  let parsedExpectedGenesis: Uint8Array | undefined;
+  if (expectedGenesisHash !== undefined) {
+    try {
+      parsedExpectedGenesis = toCheckedBytes(expectedGenesisHash, 32, "expectedGenesisHash");
+    } catch {
+      return "encoding";
+    }
+  } else if (expectedChainId === MAINNET_CHAIN_ID) {
+    if (MAINNET_GENESIS_HASH === null) {
+      return "genesis";
+    }
+    parsedExpectedGenesis = hexToBytes(MAINNET_GENESIS_HASH);
   }
   if (trustedSet.size < effectiveMinQuorum) return "threshold";
   if (effectiveMinQuorum < strictFloor) {
@@ -1032,7 +1063,7 @@ export function finalityRejection(
     return "encoding";
   }
 
-  const expectedGenesis = expectedGenesisHash ?? defaultGenesisHash(expectedChainId);
+  const expectedGenesis = parsedExpectedGenesis ?? defaultGenesisHash(expectedChainId);
   if (!eqBytes(certGenesisHash, expectedGenesis)) return "genesis";
 
   const expectedBaseStateRoot = sha3256(
@@ -1316,7 +1347,7 @@ export function verifyFinalityCertificate(
   expectedChainId: number,
   trustedValidators: readonly string[],
   minQuorum?: number,
-  expectedGenesisHash?: Uint8Array
+  expectedGenesisHash?: Uint8Array | string
 ): boolean {
   return finalityRejection(cert, expectedChainId, trustedValidators, minQuorum, expectedGenesisHash) === null;
 }
@@ -1706,6 +1737,18 @@ export class FortitudeRpcClient {
     return encodeURIComponent(clean);
   }
 
+  private static validateAddressPathParam(address: string, name = "address"): string {
+    if (typeof address !== "string") {
+      throw new TypeError(`${name} must be a string`);
+    }
+    const trimmed = address.trim();
+    if (!trimmed || trimmed === "." || trimmed === ".." || /[/\\]/.test(trimmed)) {
+      throw new Error(`invalid ${name}`);
+    }
+    decodeFortAddress(trimmed);
+    return encodeURIComponent(trimmed);
+  }
+
   getHealth(): Promise<{ ok: boolean; service: string; version?: string }> {
     return this.get("/healthz");
   }
@@ -1733,7 +1776,7 @@ export class FortitudeRpcClient {
     if (opts.contract !== undefined) {
       const c = opts.contract.trim();
       if (!c) throw new RangeError("contract filter must be non-empty");
-      params.push(`contract=${encodeURIComponent(c)}`);
+      params.push(`contract=${FortitudeRpcClient.validateAddressPathParam(c, "contract")}`);
     }
     if (opts.limit !== undefined) {
       if (!Number.isSafeInteger(opts.limit) || opts.limit < 1 || opts.limit > 256) {
@@ -1764,7 +1807,8 @@ export class FortitudeRpcClient {
   }
 
   getAccount(address: string): Promise<AccountState> {
-    return this.get(`/account/${encodeURIComponent(address)}`);
+    const addr = FortitudeRpcClient.validateAddressPathParam(address, "address");
+    return this.get(`/account/${addr}`);
   }
 
   getBlock(height: number, opts: { witnesses?: boolean } = {}): Promise<any> {
@@ -1838,9 +1882,10 @@ export class FortitudeRpcClient {
   }
 
   async getStorage(contractAddress: string, keyHex: string): Promise<Uint8Array | null> {
+    const addr = FortitudeRpcClient.validateAddressPathParam(contractAddress, "contractAddress");
     const k = FortitudeRpcClient.validateHexPathParam(keyHex, "keyHex");
     const res = await this.get<{ value_hex: string | null }>(
-      `/storage/${encodeURIComponent(contractAddress)}/${k}`
+      `/storage/${addr}/${k}`
     );
     return res.value_hex ? hexToBytes(res.value_hex) : null;
   }
@@ -2072,7 +2117,8 @@ export class FortitudeRpcClient {
     fip115_active: boolean;
     height: number;
   }> {
-    return this.get(`/custody/${encodeURIComponent(contractAddress)}`);
+    const addr = FortitudeRpcClient.validateAddressPathParam(contractAddress, "contractAddress");
+    return this.get(`/custody/${addr}`);
   }
 
   /** Fetches a single host-owned `FIP-115` `ReservedBucket` (`GET /custody/{address}/bucket/{bucketIdHex}`). */
@@ -2095,9 +2141,10 @@ export class FortitudeRpcClient {
     effective_state?: string;
     height: number;
   }> {
+    const addr = FortitudeRpcClient.validateAddressPathParam(contractAddress, "contractAddress");
     const clean = FortitudeRpcClient.validateHexPathParam(bucketIdHex, "bucketIdHex");
     return this.get(
-      `/custody/${encodeURIComponent(contractAddress)}/bucket/${encodeURIComponent(clean)}`
+      `/custody/${addr}/bucket/${clean}`
     );
   }
 
@@ -2122,6 +2169,13 @@ export class FortitudeRpcClient {
       onStateChange?: (state: "connecting" | "open" | "closed") => void;
       reconnect?: boolean;
       reconnectDelayMs?: number;
+      /**
+       * WebSocket authentication transport when `apiKey` is configured (`SDK-004`):
+       * - `"header"` (default in Node.js): passes `{ headers: { "x-api-key": apiKey } }`
+       * - `"subprotocol"` (default in browsers): passes `["fortitude-ws-v1", "fortitude-api-key.<base64url>"]`
+       * - `"query"`: legacy `?api_key=` query string (opt-in only; avoid due to proxy/CDN log exposure)
+       */
+      wsAuthMode?: "header" | "subprotocol" | "query";
     } = {}
   ): () => void {
     const WsCtor = (globalThis as any).WebSocket;
@@ -2129,20 +2183,36 @@ export class FortitudeRpcClient {
       throw new Error("WebSocket is not available in this runtime");
     }
     const autoReconnect = options.reconnect !== false;
+    const authMode =
+      options.wsAuthMode ??
+      (typeof globalThis.window === "undefined" ? "header" : "subprotocol");
     let delay = Math.max(500, options.reconnectDelayMs ?? 1500);
     let stopped = false;
     let ws: any = null;
     let timer: any = null;
 
+    const toBase64UrlUtf8 = (s: string): string => {
+      const bytes = teRpc.encode(s);
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    };
+
     const connect = () => {
       if (stopped) return;
       options.onStateChange?.("connecting");
       let url = this.wsUrl;
-      if (this.apiKey) {
+      if (this.apiKey && authMode === "query") {
         const sep = url.includes("?") ? "&" : "?";
         url = `${url}${sep}api_key=${encodeURIComponent(this.apiKey)}`;
+        ws = new WsCtor(url);
+      } else if (this.apiKey && authMode === "header") {
+        ws = new WsCtor(url, { headers: { "x-api-key": this.apiKey } });
+      } else if (this.apiKey && authMode === "subprotocol") {
+        ws = new WsCtor(url, ["fortitude-ws-v1", `fortitude-api-key.${toBase64UrlUtf8(this.apiKey)}`]);
+      } else {
+        ws = new WsCtor(url);
       }
-      ws = new WsCtor(url);
       ws.onopen = () => {
         delay = Math.max(500, options.reconnectDelayMs ?? 1500);
         options.onStateChange?.("open");

@@ -1,22 +1,17 @@
 [
   {
     "function_name": "consumeScopedPermitAndCall",
-    "signature": "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)",
-    "selector": "0x82f27f17",
-    "verifier_id_hex": "6ad8806042111d026fb91b8dbaae1e415907c1e726fb4a872b01e5a056256b7a",
-    "descriptor_hex": "46544c3244533031080d010065f6595fdfbb2e92a672c5af19a2ac3863bb3c6d9049dfff371895117f10de82190cc96f1e9b84474c57d8540f226618475850797e09967ce55646315a7c1b78cfdd331f5f56dd2b7d2e840363d04f244675ad12e2cd7b09f4f146600ea9d60494d9820a50a74f193be7a62cc32a916d0d09121899688d6c69aa700a72c64b135096b8673186046b72e7af78a72fb86d8bd68d46284a446fd0afca5cf4d01834d4854f779e9ce7793c78110f72bd916bf3831e601416de50dd3125031fc9b8296aaeef3a7b056f5f9a37a12cdf1b3a393ce50a6d40791754c33aee3135aaea6945f7f02428ea99108f457754e6dcbc5f69932764bdc9ac1013494e38e1594036a9973f213bf6f97352b52e25e78fef140bde734538c3691e599ac41bc1118f0ed8d1f1451dc6ae79c5cd7c0ea4efac341e2a9d573f55a0002a2c00687590784cfe49e339652dff08c32ada771fb6a259c9b8e54be767b64c3d70ca47818cbc2f4427d0170b0065291ee9231b101e6b24e265466ff10ed27be2bca20efc0e8e67ef8f9f0d5e41c5541d196769a5428f527fe6be7083467d0ef995e34033623872b4a103341b58ce5db17d6d18f28b101f50ecaa26cf89094adbe8190eadfc8e02f55c0a338a0e0d54c167fc64c5a5d932a6cdd03140ccc231d89f6f2d04a7584c8d0b39323cc6896daef655020dfed827f64e8c46b822a9527407bc2e5d48150b05f0a37e298fae048f13fe7325c0852be37274370f96353ab8ce046f6bbc3f75",
+    "signature": "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)",
+    "selector": "0xa98ac47e",
+    "verifier_id_hex": "df8b8b20cd59446f06ddcae64b9bac1f2b1ff9162fff806e93aab2b2b63c03c0",
+    "descriptor_hex": "46544c3244533031080c0100a1f987de030d28c12a81c352271d899bd98db49f0ac9ca8fb7bfb7b9ef0549905d1a945eb810341f52cae01ebc27b131ef2af15ce746e8765a7536242224913a6281570b8ea8485125e0c83900c9f8425df0325f0949180c5dda584beca10f1fa413a41c641997100b7c1b757abb556eb8e8ec6d6494592d4edc6059a41baa0a78dbb03055931e7a6c71630e5c12da763bd800155d6a6939eaece444fce0f951a13d1a7ca1c94b7024619310e9834e34f586a5506716c5181ed2204cf12c7f330ec1f61c8a2bdc7a34c865009bc5e1559cf7c6690bf0fb0fd62fac1e8d64552401836928bb9e7735b686b056163d76675b888f2acc18a50623282e1465ebd95a9c081063124d472fdc84282deafe004d08e176750b3b9c4d7deb303b7d6f570ac9e2ad60dd8da7572101735f318f4f0719109069ff3e7325175fbe0e09b32c06b834694d3f924f7eee62c6787f0dfa41fd258b249278b27c4b8a68278256eb1610326474267d025b4ac8002696afd84cb45fdc48938b1f3c167f8c0cf86a242dff75b246bc4cbf1b5dd3a871ec698557e2823122053e5f02b9220b166fdb8f208fab416916e4977efb51d05ea2918736c1c1530941d22708303b937ab9626a0a6140af236886d558ac2cec02f724e45ac71e895f02291331e6bacf1ecc6c9c0a1a16330b6bb621790884c54c79cc5771c775c44c4300dd7b411e1635a2b99711f0b64c0bf3456b20e90c9a2fea33a34ad7483c16e11de364d13f91264561375b",
     "log_rows": 8,
     "proof_weight": 1,
-    "num_public_blocks": 13,
+    "num_public_blocks": 12,
     "public_bindings": [
       {
         "CanonicalDigest": {
           "param_name": "assetHash"
-        }
-      },
-      {
-        "CanonicalDigest": {
-          "param_name": "zeroSalt"
         }
       },
       {
@@ -84,8 +79,14 @@
       },
       {
         "WitnessDigest": {
-          "name": "permitNonce",
+          "name": "tagSalt",
           "witness_idx": 0
+        }
+      },
+      {
+        "WitnessDigest": {
+          "name": "permitNonce",
+          "witness_idx": 1
         }
       },
       {
@@ -110,8 +111,8 @@
     "program": {
       "name": "IFRC2634ScopedPermit::consumeScopedPermitAndCall",
       "log_rows": 8,
-      "num_public_blocks": 13,
-      "num_witness_digests": 1,
+      "num_public_blocks": 12,
+      "num_witness_digests": 2,
       "num_merkle_paths": 0,
       "ops": [
         {
@@ -122,7 +123,7 @@
                 "Pub": 0
               },
               {
-                "Pub": 1
+                "Witness": 0
               }
             ],
             "out_reg": 1,
@@ -142,7 +143,7 @@
               }
             ],
             "out_reg": null,
-            "bind_pub": 2,
+            "bind_pub": 1,
             "bind_pub_if_active": null
           }
         },
@@ -151,19 +152,19 @@
             "dom": 1179919878,
             "inputs": [
               {
-                "Pub": 3
+                "Pub": 2
               },
               {
-                "Pub": 4
+                "Pub": 3
               },
               {
                 "Pub": 0
               },
               {
-                "Pub": 5
+                "Pub": 4
               },
               {
-                "Pub": 6
+                "Pub": 5
               }
             ],
             "out_reg": 1,
@@ -179,20 +180,20 @@
                 "Reg": 1
               },
               {
-                "Pub": 2
+                "Pub": 1
+              },
+              {
+                "Pub": 7
               },
               {
                 "Pub": 8
               },
               {
-                "Pub": 9
-              },
-              {
-                "Witness": 0
+                "Witness": 1
               }
             ],
             "out_reg": null,
-            "bind_pub": 7,
+            "bind_pub": 6,
             "bind_pub_if_active": null
           }
         },
@@ -201,17 +202,17 @@
             "dom": 1179919879,
             "inputs": [
               {
-                "Pub": 3
+                "Pub": 2
               },
               {
                 "Reg": 0
               },
               {
-                "Pub": 7
+                "Pub": 6
               }
             ],
             "out_reg": null,
-            "bind_pub": 10,
+            "bind_pub": 9,
             "bind_pub_if_active": null
           }
         },
@@ -221,7 +222,7 @@
               "Val": 1
             },
             "out_reg": null,
-            "bind_pub": 8,
+            "bind_pub": 7,
             "bind_pub_if_active": null
           }
         },
@@ -231,7 +232,7 @@
               "Val": 2
             },
             "out_reg": null,
-            "bind_pub": 11,
+            "bind_pub": 10,
             "bind_pub_if_active": null
           }
         },
@@ -253,7 +254,7 @@
         {
           "Move": {
             "src": {
-              "Pub": 12
+              "Pub": 11
             },
             "out_reg": null,
             "bind_pub": null,

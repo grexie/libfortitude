@@ -3,6 +3,8 @@ import {
   concatBytes,
   encodeFortAddress,
   hexToBytes,
+  KEM_ALG_ML_KEM_1024,
+  KEM_ALG_ML_KEM_768,
   ML_KEM_1024_EK_BYTES,
   ML_KEM_768_EK_BYTES,
   sha3256,
@@ -424,6 +426,17 @@ export function validateKoalaTreasuryRecipient(
   }
   const spk = normalizeFixedKeyBytes(recipient.spend_pk, 32, "spend_pk");
   const allowLegacy = options?.allowRetiredPreDaoFixture === true;
+  const rawKemAlg = (recipient as { kem_alg?: unknown }).kem_alg;
+  let normalizedKemAlg: number | undefined;
+  if (rawKemAlg !== undefined) {
+    if (rawKemAlg === KEM_ALG_ML_KEM_1024 || rawKemAlg === "MlKem1024") {
+      normalizedKemAlg = KEM_ALG_ML_KEM_1024;
+    } else if (allowLegacy && (rawKemAlg === KEM_ALG_ML_KEM_768 || rawKemAlg === "MlKem768")) {
+      normalizedKemAlg = KEM_ALG_ML_KEM_768;
+    } else {
+      throw new Error(`unsupported treasury recipient kem_alg: ${String(rawKemAlg)}`);
+    }
+  }
   const rawEkLen =
     recipient.viewing_ek instanceof Uint8Array
       ? recipient.viewing_ek.length
@@ -444,6 +457,9 @@ export function validateKoalaTreasuryRecipient(
     spend_pk: Array.from(spk),
     viewing_ek: Array.from(ek),
   };
+  if (normalizedKemAlg !== undefined) {
+    normalizedPayload.kem_alg = normalizedKemAlg;
+  }
   if (recipient.display_id !== undefined) {
     normalizedPayload.display_id = recipient.display_id;
   }

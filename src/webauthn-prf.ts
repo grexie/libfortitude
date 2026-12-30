@@ -57,7 +57,7 @@ export interface ShieldedPaymentAddress {
  * where `spend_pk` and `viewing_ek` may be `"0x..."` hex strings, `Uint8Array`s, or `number[]` (`SDK-004`).
  */
 export interface ShieldedPaymentAddressWire {
-  kem_alg?: number;
+  kem_alg?: number | "MlKem1024" | "MlKem768";
   display_id?: string;
   spend_pk: number[] | Uint8Array | string;
   viewing_ek: number[] | Uint8Array | string;

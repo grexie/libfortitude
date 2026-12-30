@@ -1154,13 +1154,13 @@
   },
   {
     "function_name": "shieldedClaimRedemption",
-    "signature": "shieldedClaimRedemption(bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
-    "selector": "0x753ec69d",
-    "verifier_id_hex": "a3e72b6f3f32c641a7979d08cb6e8009c452aac2a48193fc025d3dc00d081dbe",
-    "descriptor_hex": "46544c324453303108040100129ca63b4a6e6742c506f4365f3ac9b9709afd6333f3ce085ef57c2b7a12336c83fcfa402496cd7dd026c271322fad5268d48358c3f25736b057f667966b6456a386c743d27aa7338b7a3152fedf6a758465516a8687b528f9d7f0753fd7c74a88716146ead9246d8c99f5731b55a4224a05ec005edb1123e431ce18c881ea5f53e9620b0ac5221638408a110706d4160219d200feb91501bb4acd63e02611288ad2ed7998be8c4683e9273c1a85aa6c9bf41e627592c73c9f44707c5a3d542f9c4ad6560cb41d26ff2a817b58476442a104cb5370d0a76764ad4623044f2e27e7ff1604c96dbc3df2cdd519a4e3d84ecca70b3d33b0be4b025e6d15cb20411621a4230b22671211ceb16f7ed3ede156b4662964556f4d610a7cce3f060e9e41c736e47939bb5c7e02b42743a3338553ed18ed74109fc122f4b4fb11d17dd330bf4c413b3a8b86189797011c1c9dd564d80a7068e3d58e4f4350b86533b3a26cfbf4436516b3655ce8ef213c10eeb239836f43418f01731353b6804e44b1156dea26af470d2210159760283ebb446e612b9be938e73dc43b46ed02191e40dc554ca80d6c0cd3077dcaacea561ce7596e8fa5851ffa6a452f79bec6029a975a0ac97d1c03bf96c56cc3384c70c8aacb453011017345f618108b8a12508cd7996dfb99b94c14e21818b422be3412973a266326483d18254b4c7cfd2914f1678079b21e4b00530d785bc8595027132b86240ce76b128e6a7b22f24e014d18602f49",
+    "signature": "shieldedClaimRedemption(bytes32,bytes32,bytes32,bytes32,bytes32,bytes,bytes)",
+    "selector": "0x4c68518b",
+    "verifier_id_hex": "31309d44bc46b93d82dc8d170c17bb29eb13693d424764f4b394510f98dba8e9",
+    "descriptor_hex": "46544c32445330310805010065304926b381f66f7af1bbd61196ebdf076c4ae0b2143dc1653bb1b8a1c55b81ae923b57ac2444529520fe1ffffa0d30cc5cc762a8dd60582bd8e1107671c6609fa3e73be7bf1651f6d47b427b734804c4038c1e1a4d8511a165364d8a7aa5394ff50e631f31153179c17d1a70501814e19ccc6bb909cc45035b341f71b08b2d8649c03d9c1dc02bdeeeba70df581e40303e4e36b9788e024f38bd52b98d6d5a03e06f27855dea796f08811003b4f7129cef724c7f60162f50147a0b3433c8650dc43c441fdf132f88d0c43b4b876a3f120b2026c10c0261176710490aabed092925d245b53a3748ed950841f581ad7cae8df70c48169644fa2d6173c8c20414b289c42ec4cf0f7911797f2a32ac420dc5abd64029aed62bd268fe75ace45125c52336684b22b320b013332ac8a9435d030e201b52b2ed25862b8379c543ba5a1d6b6914a3e0f77d2442752e6737833169fc8404efecbd3cb905574ef57e93631dd9707a47e11d3f76ef8e1b1c905f045b4d71420bc3a902bfe5c07acd4b2d3cdc9988756cab26506f0f574a553d4b31d0b4fb0740143c193baf8276b5018912f5ca9c0061e2f85ab597457e3350a54579150c109dafae5203d8f80a2502df5ad36b3b4be543db22f50f6f3a20c9de4f06763061ff7327554a4ace6b1c8ce22875c84f5aa89a6b5988acba1403fe360c3a8e931fcdb4441fd4dc5328be31c77bf93e2059c771290bc67d295d6aab337c88df9175115b505c061abc2a57392658",
     "log_rows": 8,
     "proof_weight": 1,
-    "num_public_blocks": 4,
+    "num_public_blocks": 5,
     "public_bindings": [
       {
         "CanonicalDigest": {
@@ -1175,6 +1175,11 @@
       {
         "CanonicalDigest": {
           "param_name": "claimNf"
+        }
+      },
+      {
+        "CanonicalDigest": {
+          "param_name": "redeemNf0"
         }
       },
       {
@@ -1200,7 +1205,7 @@
     "program": {
       "name": "IFRC4634::shieldedClaimRedemption",
       "log_rows": 8,
-      "num_public_blocks": 4,
+      "num_public_blocks": 5,
       "num_witness_digests": 1,
       "num_merkle_paths": 0,
       "ops": [
@@ -1246,6 +1251,16 @@
           "Move": {
             "src": {
               "Pub": 3
+            },
+            "out_reg": null,
+            "bind_pub": null,
+            "bind_pub_if_active": null
+          }
+        },
+        {
+          "Move": {
+            "src": {
+              "Pub": 4
             },
             "out_reg": null,
             "bind_pub": null,

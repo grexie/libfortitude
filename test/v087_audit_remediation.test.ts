@@ -500,26 +500,26 @@ test("[SDK-005] Fip109LightClient mandatory chainContext, monotonic boundaryHeig
 
   // boundaryHeight === 0n rejected
   assert.equal(
-    client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 0n, stateRoot, sigs: sign(e1, e2, 0n) }).ok,
+    client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 0n, stateRoot, sigs: sign(e1, e2, 0n), useWeightedHandoverDigest: false }).ok,
     false
   );
   // Valid handover at height 500 advances lastHandoverHeight to 500n
   assert.equal(
-    client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 500n, stateRoot, sigs: sign(e1, e2, 500n) }).ok,
+    client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 500n, stateRoot, sigs: sign(e1, e2, 500n), useWeightedHandoverDigest: false }).ok,
     true
   );
   assert.equal(client.lastHandoverHeight(), 500n);
   // Non-increasing boundaryHeight (500n or 499n) rejected
   assert.equal(
-    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 500n, stateRoot, sigs: sign(e2, e3, 500n) }).ok,
+    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 500n, stateRoot, sigs: sign(e2, e3, 500n), useWeightedHandoverDigest: false }).ok,
     false
   );
   assert.equal(
-    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 499n, stateRoot, sigs: sign(e2, e3, 499n) }).ok,
+    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 499n, stateRoot, sigs: sign(e2, e3, 499n), useWeightedHandoverDigest: false }).ok,
     false
   );
   assert.equal(
-    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 501n, stateRoot, sigs: sign(e2, e3, 501n) }).ok,
+    client.applyHandover({ prevRoot: e2.root, nextCommittee: e3, boundaryHeight: 501n, stateRoot, sigs: sign(e2, e3, 501n), useWeightedHandoverDigest: false }).ok,
     true
   );
   assert.equal(client.lastHandoverHeight(), 501n);
@@ -1341,14 +1341,24 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
   try {
     (globalThis as any).WebSocket = FakeWebSocket;
     const rpc = new FortitudeRpcClient("https://rpc.example/v1", { apiKey: "secret+key" });
-    const unsub = rpc.subscribeBlocks((ev) => {
+    const unsubDefault = rpc.subscribeBlocks((ev) => {
       capturedEv = ev;
     });
     await new Promise((r) => setTimeout(r, 10));
-    unsub();
-    assert.equal(capturedUrl, "wss://rpc.example/v1?api_key=secret%2Bkey");
+    unsubDefault();
+    assert.equal(capturedUrl, "wss://rpc.example/v1");
     assert.equal(capturedEv.height, 99);
     assert.equal(capturedEv.base_fee_burned, "123456789012345678901234567890");
+
+    const unsubQuery = rpc.subscribeBlocks(
+      (ev) => {
+        capturedEv = ev;
+      },
+      { wsAuthMode: "query" }
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    unsubQuery();
+    assert.equal(capturedUrl, "wss://rpc.example/v1?api_key=secret%2Bkey");
   } finally {
     (globalThis as any).WebSocket = origWs;
   }
@@ -1399,7 +1409,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.8.11");
+  assert.equal(pkg.version, "0.9.0");
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);
@@ -1439,10 +1449,11 @@ test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, buil
   const cpWasmPos = wasmScript.indexOf('cp "$BUILT_WASM" "$ROOT_DIR/wasm/fort_zk.wasm"');
   assert.ok(pinCheckPos > 0 && cpWasmPos > pinCheckPos, "build-wasm.sh must verify pin BEFORE overwriting wasm/fort_zk.wasm");
 
-  // README reflects v0.8.9 / Protocol V16 (no stale v0.5.4/v0.5.5 references)
+  // README reflects v0.9.0 / Protocol V17 (no stale v0.5.4/v0.5.5 references)
   const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8");
-  assert.ok(readme.includes("v0.8.9"));
-  assert.ok(readme.includes("Protocol V16"));
+  assert.ok(readme.includes("v0.9.0"));
+  assert.ok(!readme.includes("0.9.0-rc1"));
+  assert.ok(readme.includes("Protocol V17"));
   assert.ok(!readme.includes("v0.5.4") && !readme.includes("v0.5.5"));
 });
 
@@ -1578,14 +1589,16 @@ test("[PRIVACY-007] CSPRNG randomBit permutes BOTH output slots [out0, out1] and
       tryOpenShieldedNote(
         bob,
         Uint8Array.from(tx0.body.kind.Shielded.output_commitments[0]),
-        tx0.body.kind.Shielded.encrypted_notes[0]
+        tx0.body.kind.Shielded.encrypted_notes[0],
+        { chainId: 4314 }
       )
     );
     assert.ok(
       tryOpenShieldedNote(
         alice,
         Uint8Array.from(tx0.body.kind.Shielded.output_commitments[1]),
-        tx0.body.kind.Shielded.encrypted_notes[1]
+        tx0.body.kind.Shielded.encrypted_notes[1],
+        { chainId: 4314 }
       )
     );
 
@@ -1609,14 +1622,16 @@ test("[PRIVACY-007] CSPRNG randomBit permutes BOTH output slots [out0, out1] and
       tryOpenShieldedNote(
         alice,
         Uint8Array.from(tx1.body.kind.Shielded.output_commitments[0]),
-        tx1.body.kind.Shielded.encrypted_notes[0]
+        tx1.body.kind.Shielded.encrypted_notes[0],
+        { chainId: 4314 }
       )
     );
     assert.ok(
       tryOpenShieldedNote(
         bob,
         Uint8Array.from(tx1.body.kind.Shielded.output_commitments[1]),
-        tx1.body.kind.Shielded.encrypted_notes[1]
+        tx1.body.kind.Shielded.encrypted_notes[1],
+        { chainId: 4314 }
       )
     );
     assert.equal(randomBitCalls, 4, "expected 2 randomBit() calls per 2-in/2-out transfer");
@@ -1625,24 +1640,24 @@ test("[PRIVACY-007] CSPRNG randomBit permutes BOTH output slots [out0, out1] and
   }
 });
 
-test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x797eaa0c/0x82f27f17), FRC2634Revocable, and FRC4634 minAssetsOut", async () => {
+test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x52061165/0xa98ac47e), FRC2634Revocable, and FRC4634 minAssetsOut", async () => {
   await initFortZk();
 
-  // FRC-001 interface ID & selector parity
-  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x797eaa0c");
+  // FRC-001 + PRIVACY-002 interface ID & selector parity
+  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x52061165");
   assert.equal(
     fip4SelectorHex(
-      "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
+      "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
     ),
-    "0x82f27f17"
+    "0xa98ac47e"
   );
   assert.equal(FRC2634_SCOPED_PERMIT_CIRCUITS.length, 1);
 
   const circuit = getStandardFrcCircuit("FRC2634ScopedPermit", "consumeScopedPermitAndCall");
-  assert.equal(circuit.selector, "0x82f27f17");
+  assert.equal(circuit.selector, "0xa98ac47e");
   assert.equal(
     circuit.verifier_id_hex,
-    "6ad8806042111d026fb91b8dbaae1e415907c1e726fb4a872b01e5a056256b7a"
+    "df8b8b20cd59446f06ddcae64b9bac1f2b1ff9162fff806e93aab2b2b63c03c0"
   );
 
   const wallet = WebAuthnPrfWallet.fromMasterSecret(fill32(0xa1), 0);
@@ -1664,7 +1679,7 @@ test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x797eaa0c/0x82f27f17)
     callbackData,
     zkBlindingSeedHex: "33".repeat(32),
   });
-  assert.equal("0x" + bytesToHex(proved.calldata.slice(0, 4)), "0x82f27f17");
+  assert.equal("0x" + bytesToHex(proved.calldata.slice(0, 4)), "0xa98ac47e");
   assert.deepEqual(
     proved.domainSep,
     computeFrc2634ScopedDomainSeparator(tokenAddr, 4314, genesis)
@@ -1754,7 +1769,7 @@ test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x797eaa0c/0x82f27f17)
   assert.equal("0x" + bytesToHex(revokeCd.slice(0, 4)), revokeCircuit.selector);
 
   // Adv FRC-007: FRC4634 shieldedRedeem includes minAssetsOut & updated interface ID
-  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xd01e70db");
+  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xe948e7cd");
   const redeemCircuit = getStandardFrcCircuit("FRC4634", "shieldedRedeem");
   const redeemCd = encodeFrc4634ShieldedRedeem({
     domainSep: dom,

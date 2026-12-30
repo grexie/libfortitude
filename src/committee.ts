@@ -4,6 +4,7 @@ import {
   decodeFortAddress,
   decodeU128Le,
   deriveAddressBytes,
+  ML_DSA_65_PUBLIC_KEY_BYTES,
   sha3256,
   u32le,
   u64le,
@@ -355,7 +356,7 @@ export interface HandoverMessage {
    * when `useWeightedHandoverDigest` is `true` (or over `computeHandoverDigestChainBound()` otherwise).
    */
   expectedNextWeightedRoot?: Uint8Array;
-  /** When `true`, verify quorum signatures over `computeWeightedHandoverDigestV3()` (`fort:committee:handover:wcomm:v2:`). */
+  /** When `true` (default), verify quorum signatures over `computeWeightedHandoverDigestV3()` (`fort:committee:handover:wcomm:v2:`). Set `false` only for legacy v2 handovers. */
   useWeightedHandoverDigest?: boolean;
 }
 
@@ -417,7 +418,10 @@ function validateCommitteeSnapshot(snap: CommitteeSnapshot): string | null {
     if (seat.weight * 10n > snap.denominator) {
       return "seat weight exceeds 10% concentration ceiling";
     }
-    if (!(seat.pubkey instanceof Uint8Array) || !eqBytes(deriveAddressBytes(seat.pubkey), seat.provider)) {
+    if (!(seat.pubkey instanceof Uint8Array) || seat.pubkey.length !== ML_DSA_65_PUBLIC_KEY_BYTES) {
+      return `seat pubkey must be ${ML_DSA_65_PUBLIC_KEY_BYTES} bytes (ML-DSA-65)`;
+    }
+    if (!eqBytes(deriveAddressBytes(seat.pubkey), seat.provider)) {
       return "seat pubkey does not derive declared provider ID";
     }
     if (
@@ -633,9 +637,10 @@ export class Fip109LightClient {
         reason: `churn ${churn} exceeds proportional cap max(1, floor(${this.active.seats.length}/10)) = ${maxChurn}`,
       };
     }
+    const useWeighted = msg.useWeightedHandoverDigest ?? true;
     let hoDigest: Uint8Array;
     try {
-      hoDigest = msg.useWeightedHandoverDigest
+      hoDigest = useWeighted
         ? computeWeightedHandoverDigestV3(
             this.chainContext.chainId,
             this.chainContext.genesisHash,

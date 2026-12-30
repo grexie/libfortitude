@@ -9,8 +9,10 @@ test("A18 rate limits and receipt recovery never replay writes", async (t) => {
     calls++;
     return new Response("edge limit", { status: 429, headers: { "Retry-After": "3" } });
   });
-  await assert.rejects(rpc.getAccount("a"), e =>
-    e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
+  await assert.rejects(
+    rpc.getAccount("fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3"),
+    e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000
+  );
   await assert.rejects(rpc.requestFaucet({asset:"FORT_SHIELDED"}), FortitudeHttpError);
   await assert.rejects(rpc.waitForReceipt("00", 250, 5), /Timed out/);
   assert.equal(calls, 3);
@@ -58,10 +60,17 @@ test("A18 no FRC-20 storage fallback when any view requests backoff", async (t) 
     }
     return new Response("", { status: 400 });
   });
-  await assert.rejects(rpc.getFrc20Balance("a", new Uint8Array(32)),
-    e => e instanceof FortitudeHttpError && e.status === 429);
-  await assert.rejects(rpc.getFrc20Metadata("a"),
-    e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000);
+  await assert.rejects(
+    rpc.getFrc20Balance(
+      "fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3",
+      new Uint8Array(32)
+    ),
+    e => e instanceof FortitudeHttpError && e.status === 429
+  );
+  await assert.rejects(
+    rpc.getFrc20Metadata("fort1gx2thk34x9a55pddp5j4jqs38knz4wd2n48me3lapwax39t9wz8s4gnkd3"),
+    e => e instanceof FortitudeHttpError && e.status === 429 && e.retryAfterMs === 3000
+  );
   assert.deepEqual(paths, Array(6).fill("/call"));
 });
 

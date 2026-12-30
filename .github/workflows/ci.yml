@@ -1,0 +1,48 @@
+name: libfortitude CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: Build, Verify WASM & Test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build TypeScript & browser bundle
+        run: npm run build
+
+      - name: Verify fort_zk.wasm SHA-256 provenance pin
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const wasmSha = crypto.createHash("sha256").update(fs.readFileSync("wasm/fort_zk.wasm")).digest("hex");
+            const prov = JSON.parse(fs.readFileSync("wasm/fort_zk.wasm.provenance.json", "utf8"));
+            const shielded = fs.readFileSync("src/shielded.ts", "utf8");
+            const m = shielded.match(/FORT_ZK_WASM_SHA256\s*=\s*"([0-9a-f]{64})"/);
+            if (!m) throw new Error("FORT_ZK_WASM_SHA256 pin not found in src/shielded.ts");
+            if (wasmSha !== m[1] || wasmSha !== prov.sha256) {
+              throw new Error(`fort_zk.wasm SHA-256 mismatch: disk=${wasmSha} pin=${m[1]} prov=${prov.sha256}`);
+            }
+            console.log("Verified fort_zk.wasm SHA-256:", wasmSha);
+          '
+
+      - name: Run full test suite
+        run: npm test

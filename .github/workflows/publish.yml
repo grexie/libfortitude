@@ -12,26 +12,45 @@ permissions:
 
 jobs:
   publish:
-    name: Test, Build & Publish with Sigstore OIDC Provenance
+    name: Build, Verify WASM, Test & Publish with Sigstore OIDC Provenance
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Upgrade npm CLI for OIDC Trusted Publishing & provenance support
-        run: npm install -g npm@latest
+      - name: Check bundled npm CLI version
+        run: npm --version
 
-      - name: Install dependencies
+      - name: Install dependencies (frozen lockfile)
         run: npm ci
 
-      - name: Build and run full test suite
-        run: npm run build && npm test
+      - name: Build TypeScript & browser bundle
+        run: npm run build
+
+      - name: Verify fort_zk.wasm SHA-256 provenance pin
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const wasmSha = crypto.createHash("sha256").update(fs.readFileSync("wasm/fort_zk.wasm")).digest("hex");
+            const prov = JSON.parse(fs.readFileSync("wasm/fort_zk.wasm.provenance.json", "utf8"));
+            const shielded = fs.readFileSync("src/shielded.ts", "utf8");
+            const m = shielded.match(/FORT_ZK_WASM_SHA256\s*=\s*"([0-9a-f]{64})"/);
+            if (!m) throw new Error("FORT_ZK_WASM_SHA256 pin not found in src/shielded.ts");
+            if (wasmSha !== m[1] || wasmSha !== prov.sha256) {
+              throw new Error(`fort_zk.wasm SHA-256 mismatch: disk=${wasmSha} pin=${m[1]} prov=${prov.sha256}`);
+            }
+            console.log("Verified fort_zk.wasm SHA-256:", wasmSha);
+          '
+
+      - name: Run full test suite
+        run: npm test
 
       - name: Verify package.json version matches git tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -40,7 +59,7 @@ jobs:
           PKG_VER="$(node -p 'require("./package.json").version')"
           test "$TAG_VER" = "$PKG_VER"
 
-      - name: Publish to npm with Sigstore OIDC provenance (NETWORK-003)
+      - name: Publish to npm with Sigstore OIDC provenance
         env:
           NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
         run: |

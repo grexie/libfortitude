@@ -1229,7 +1229,7 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     provider: s.provider,
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dBad),
   }));
-  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2BadChurn, boundaryHeight: 100n, stateRoot, sigs: sigsFull }).ok, false);
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2BadChurn, boundaryHeight: 100n, stateRoot, sigs: sigsFull, useWeightedHandoverDigest: false }).ok, false);
   // [LIB-02]: invalid/unauthenticated handover MUST NOT poison client.isStalled()!
   assert.equal(client.isStalled(), false);
   assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e1.root));
@@ -1260,7 +1260,7 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     provider: s.provider,
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dOk),
   }));
-  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs7 }).ok, false);
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs7, useWeightedHandoverDigest: false }).ok, false);
   assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e1.root));
 
   // > 2/3 weight (9 of 12) promotes Epoch 2 cleanly!
@@ -1268,7 +1268,7 @@ test("v0.4.5 FIP-109 500B epoch layout, proportional churn, light client (A13)",
     provider: s.provider,
     signature: signMlDsa65(byProv.get(bytesToHex(s.provider))!.secretKey, dOk),
   }));
-  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs9 }).ok, true);
+  assert.equal(client.applyHandover({ prevRoot: e1.root, nextCommittee: e2, boundaryHeight: 100n, stateRoot, sigs: sigs9, useWeightedHandoverDigest: false }).ok, true);
   assert.equal(client.isStalled(), false);
   assert.equal(bytesToHex(client.activeCommittee().root), bytesToHex(e2.root));
 
@@ -1655,6 +1655,7 @@ test("[v0.5.1 LIB-H08] Fip109LightClient rejects body mismatch, pubkey swap, dup
       boundaryHeight: 200n,
       stateRoot,
       sigs: signHandover(bodyMismatch),
+      useWeightedHandoverDigest: false,
     }).ok,
     false
   );
@@ -1671,6 +1672,7 @@ test("[v0.5.1 LIB-H08] Fip109LightClient rejects body mismatch, pubkey swap, dup
       boundaryHeight: 200n,
       stateRoot,
       sigs: signHandover(swappedPubkey),
+      useWeightedHandoverDigest: false,
     }).ok,
     false
   );
@@ -1684,6 +1686,7 @@ test("[v0.5.1 LIB-H08] Fip109LightClient rejects body mismatch, pubkey swap, dup
       boundaryHeight: 200n,
       stateRoot,
       sigs: signHandover(sameEpoch),
+      useWeightedHandoverDigest: false,
     }).ok,
     false
   );
@@ -1697,6 +1700,7 @@ test("[v0.5.1 LIB-H08] Fip109LightClient rejects body mismatch, pubkey swap, dup
       boundaryHeight: 200n,
       stateRoot,
       sigs: signHandover(massRemoval),
+      useWeightedHandoverDigest: false,
     }).ok,
     false
   );
@@ -2267,8 +2271,8 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
   assert.equal("0x" + bytesToHex(FRC3455_INTERFACE_ID), "0x3460c4e6");
   assert.equal("0x" + bytesToHex(FRC2634_INTERFACE_ID), "0xccd20671");
   assert.equal("0x" + bytesToHex(FRC2634_REVOCABLE_INTERFACE_ID), "0x32342f83");
-  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x797eaa0c");
-  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xd01e70db");
+  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x52061165");
+  assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xe948e7cd");
 
   await initFortZk();
   // Verify `[HIGH-06]` parity: deriveFrcOwnerPk(deriveFrcKoalaSpendSk(raw)) === zkDeriveSpendPk(raw)!
@@ -2336,10 +2340,11 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
       auxHash,
     },
     publicU128s: { amount: 500n },
+    chainId: 4314,
     zkBlindingSeedHex: "55".repeat(32),
   });
   assert.equal(res.proofWeight, 1);
-  assert.ok(res.proof.length > 10_000 && res.proof.length <= 196_608);
+  assert.ok(res.proof.length > 10_000 && res.proof.length <= 262_144);
   const encPf = encodeL2Proof(res.proof);
   assert.equal(encPf.length, 4 + res.proof.length);
   const calldata = encodeFrc34ShieldedMint({
@@ -2355,7 +2360,10 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
   });
   assert.ok(calldata.length > res.proof.length);
 
-  const ver = zkVerifyFip114L2(res.verifierId, res.proof, res.statementEnvelope);
+  const ver = zkVerifyFip114L2(res.verifierId, res.proof, res.statementEnvelope, {
+    chainId: 4314,
+    contractAddress: contractRaw,
+  });
   assert.equal(ver.proofWeight, 1);
 
   // Tampered proof MUST fail verification

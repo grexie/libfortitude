@@ -1,12 +1,12 @@
 /**
- * Fortitude (FORT) v0.5.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
+ * Fortitude (FORT) v0.9.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
  *
  * Loads the compiled Rust `fort_zk.wasm` (Plonky3 KoalaBear `p = 2^31 - 2^24 + 1` + Poseidon2-16
- * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts; 122-bit classical /
- * 113-bit Grover-adjusted conjectured / 70-bit classical / 61-bit Grover-adjusted Johnson bound,
+ * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts, Protocol V17 `q = 54`
+ * queries + `batch_pow_bits = 20` + `ood_pow_bits = 12`, >= 100b composite proven soundness,
  * zero trusted setup, recursive Proof Network aggregation ready) and provides:
- *   - Client-side ML-KEM-768 note encryption, trial decryption, and scanning
- *   - Shareable `forts1:...` unlinkable Shielded Payment Addresses
+ *   - Client-side FIP-118 ML-KEM-1024 note encryption, trial decryption, and scanning
+ *   - Shareable `forts3:...` unlinkable Shielded Payment Addresses
  *   - Real PQ FRI ZK-STARK shielded FORT transfers (hiding sender, recipient, amount & balance)
  *   - Real PQ FRI ZK-STARK anonymous contract invocations (zero `fort1...` or ML-DSA-65 pubkey exposed!)
  */
@@ -27,6 +27,7 @@ import {
   hexToBytes,
   KEM_ALG_ML_KEM_1024,
   KEM_ALG_ML_KEM_768,
+  MAINNET_CHAIN_ID,
   ML_KEM_1024_CT_BYTES,
   ML_KEM_1024_EK_BYTES,
   ML_KEM_768_CT_BYTES,
@@ -101,7 +102,7 @@ export const CALLER_TAG_AUTH_L2_PROGRAM = {
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "8062dff48cc7103a81b7cae26366ebaa282ceb16edab8b21a7a80395481cb417";
+  "c3e8e5c0ae340cf99ea366555541f94696f9d63b49a30450edbe1288ef3e394b";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -1284,7 +1285,7 @@ export function decodeCustodySealedEnvelope(raw: Uint8Array | string): {
   };
 }
 
-export function sealDecoyNote(): { note: ShieldedNote; encrypted: EncryptedNote } {
+export function sealDecoyNote(chainId?: number): { note: ShieldedNote; encrypted: EncryptedNote } {
   const throwaway = ml_kem1024.keygen();
   const dummySpendKey = randomBytes32();
   try {
@@ -1298,7 +1299,8 @@ export function sealDecoyNote(): { note: ShieldedNote; encrypted: EncryptedNote 
       },
       0n,
       NATIVE_FORT_ASSET_ID,
-      new Uint8Array()
+      new Uint8Array(),
+      chainId
     );
   } finally {
     throwaway.secretKey.fill(0);
@@ -1478,6 +1480,19 @@ export function scanOwnedNotes(
 
 export function defaultGenesisHash(chainId: number): Uint8Array {
   return sha3256(concatBytes(GENESIS_DOMAIN, u64le(chainId)));
+}
+
+function resolveBuilderGenesisHash(chainId: number, genesisHash?: Uint8Array): Uint8Array {
+  if (genesisHash !== undefined) {
+    if (!(genesisHash instanceof Uint8Array) || genesisHash.length !== 32) {
+      throw new Error("genesisHash must be 32 bytes");
+    }
+    return genesisHash;
+  }
+  if (chainId === MAINNET_CHAIN_ID) {
+    throw new Error("Explicit genesisHash is required for Mainnet (chainId === 4134) (PQ-004)");
+  }
+  return defaultGenesisHash(chainId);
 }
 
 function hashEncryptedNotes(notes: EncryptedNote[]): Uint8Array {
@@ -1731,11 +1746,11 @@ export function buildShieldedTransferTx(params: {
   const zkBlindingSeed = randomBytes32();
   try {
     const selfPayAddr = getWalletShieldedAddress(wallet);
-    recipOut = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array());
+    recipOut = sealShieldedNote(recipient, amount, NATIVE_FORT_ASSET_ID, params.memo ?? new Uint8Array(), chainId);
     changeOut =
       change > 0n
-        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("change"))
-        : sealDecoyNote();
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("change"), chainId)
+        : sealDecoyNote(chainId);
 
     // `PRIVACY-007`: Randomly permute output slots `[out0, out1]` using CSPRNG so observers
     // cannot heuristically distinguish recipient (`slot 0`) from change (`slot 1`).
@@ -1768,7 +1783,7 @@ export function buildShieldedTransferTx(params: {
     const valCm = zkValueCommitment(0n, valBlind);
     const zeroContract = new Uint8Array(32);
     const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
-    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+    const genesisHash = resolveBuilderGenesisHash(chainId, params.genesisHash);
 
     const pubDigest = computeShieldedPubInputsDigest({
       chainId,
@@ -1959,9 +1974,9 @@ export function buildShieldedContractCallTx(params: {
     const selfPayAddr = getWalletShieldedAddress(wallet);
     changeOut =
       change > 0n
-        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("call-chg"))
-        : sealDecoyNote();
-    decoyOut = sealDecoyNote();
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("call-chg"), chainId)
+        : sealDecoyNote(chainId);
+    decoyOut = sealDecoyNote(chainId);
 
     // `PRIVACY-007`: Randomly permute `[out0, out1]` via CSPRNG.
     const swapOutputs = randomBit();
@@ -1990,7 +2005,7 @@ export function buildShieldedContractCallTx(params: {
 
     const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
     const valCm = zkValueCommitment(attachedValue, valBlind);
-    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+    const genesisHash = resolveBuilderGenesisHash(chainId, params.genesisHash);
     const hasModeBDeposit = modeBDeposit;
 
     const pubDigest = computeShieldedPubInputsDigest({
@@ -2123,9 +2138,55 @@ export function encodeFip103SponsorFundPayload(
   );
 }
 
-/** Derives `sponsor_id = SHA3-256("fort:sponsor:id:v1:" || sponsor_pubkey)` matching `FIP-103` §2. */
+const MAX_U64_VAL = (1n << 64n) - 1n;
+const MAX_U128_VAL = (1n << 128n) - 1n;
+
+function parseSafeU64(v: number | bigint, label: string): bigint {
+  if (typeof v === "number") {
+    if (!Number.isSafeInteger(v) || v < 0) {
+      throw new RangeError(`${label} must be a non-negative safe integer (got ${v})`);
+    }
+    return BigInt(v);
+  }
+  if (typeof v === "bigint") {
+    if (v < 0n || v > MAX_U64_VAL) {
+      throw new RangeError(`${label} out of u64 bounds`);
+    }
+    return v;
+  }
+  throw new TypeError(`${label} must be a number or bigint`);
+}
+
+function parseSafeU128(v: bigint | number | string, label: string): bigint {
+  if (typeof v === "bigint") {
+    if (v < 0n || v > MAX_U128_VAL) {
+      throw new RangeError(`${label} out of u128 bounds`);
+    }
+    return v;
+  }
+  if (typeof v === "number") {
+    if (!Number.isSafeInteger(v) || v < 0) {
+      throw new RangeError(`${label} must be a non-negative safe integer (got ${v})`);
+    }
+    return BigInt(v);
+  }
+  if (typeof v === "string") {
+    const clean = v.trim();
+    if (!/^\d+$/.test(clean)) {
+      throw new RangeError(`${label} must be an unsigned decimal integer`);
+    }
+    const parsed = BigInt(clean);
+    if (parsed < 0n || parsed > MAX_U128_VAL) {
+      throw new RangeError(`${label} out of u128 bounds`);
+    }
+    return parsed;
+  }
+  throw new TypeError(`${label} must be a bigint, safe integer, or decimal string`);
+}
+
+/** Derives canonical `sponsor_id = SHA3-256("fort:fip103:sponsor-id:v1:" || sponsor_pubkey)` matching `FIP-103` §2 (`SDK-002`). */
 export function deriveSponsorId(sponsorPubkey: Uint8Array): Uint8Array {
-  return sha3256(concatBytes(SPONSOR_ID_DOMAIN, sponsorPubkey));
+  return sha3256(concatBytes(SPONSOR_ID_DOMAIN_CANONICAL, sponsorPubkey));
 }
 
 /**
@@ -2205,15 +2266,18 @@ export function computeFeeSponsorSigningDigest(args: {
   targetScope: string | null;
   unsignedBodyDigest: Uint8Array;
 }): Uint8Array {
+  const sponsorNonce = parseSafeU64(args.sponsorNonce, "sponsorNonce");
+  const expiryHeight = parseSafeU64(args.expiryHeight, "expiryHeight");
+  const maxSponsoredFee = parseSafeU128(args.maxSponsoredFee, "maxSponsoredFee");
   const chunks: Uint8Array[] = [
     SPONSOR_SIGN_DOMAIN,
     u64le(args.chainId),
     args.genesisHash,
     args.profile,
     args.sponsorId,
-    u64le(args.sponsorNonce),
-    u128le(args.maxSponsoredFee),
-    u64le(args.expiryHeight),
+    u64le(sponsorNonce),
+    u128le(maxSponsoredFee),
+    u64le(expiryHeight),
   ];
   if (args.targetScope !== null && args.targetScope !== undefined) {
     chunks.push(new Uint8Array([1]), decodeFortAddress(args.targetScope));
@@ -2235,6 +2299,9 @@ export function signFeeSponsorAuth(args: {
   targetScope: string | null;
   sponsorKeypair: FortKeypair;
 }): FeeSponsorAuth {
+  const sponsorNonce = parseSafeU64(args.sponsorNonce, "sponsorNonce");
+  const expiryHeight = parseSafeU64(args.expiryHeight, "expiryHeight");
+  const maxSponsoredFee = parseSafeU128(args.maxSponsoredFee, "maxSponsoredFee");
   const sponsorId = deriveSponsorId(args.sponsorKeypair.publicKey);
   const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(args.body);
   const digest = computeFeeSponsorSigningDigest({
@@ -2242,9 +2309,9 @@ export function signFeeSponsorAuth(args: {
     genesisHash: args.genesisHash,
     profile: args.profile,
     sponsorId,
-    sponsorNonce: args.sponsorNonce,
-    maxSponsoredFee: args.maxSponsoredFee,
-    expiryHeight: args.expiryHeight,
+    sponsorNonce,
+    maxSponsoredFee,
+    expiryHeight,
     targetScope: args.targetScope,
     unsignedBodyDigest,
   });
@@ -2252,9 +2319,11 @@ export function signFeeSponsorAuth(args: {
   return {
     sponsor_id: Array.from(sponsorId),
     profile: Array.from(args.profile),
-    sponsor_nonce: Number(args.sponsorNonce),
-    max_sponsored_fee: args.maxSponsoredFee,
-    expiry_height: Number(args.expiryHeight),
+    sponsor_nonce:
+      sponsorNonce <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(sponsorNonce) : sponsorNonce,
+    max_sponsored_fee: maxSponsoredFee,
+    expiry_height:
+      expiryHeight <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(expiryHeight) : expiryHeight,
     target_scope: args.targetScope,
     sig_alg: "MlDsa65",
     sponsor_pubkey: Array.from(args.sponsorKeypair.publicKey),
@@ -2278,11 +2347,18 @@ export function verifyFeeSponsorAuth(args: {
     if (sponsorId.length !== 32 || profile.length !== 32) return false;
     if (
       !bytesEqual(deriveSponsorId(pubkey), sponsorId) &&
-      !bytesEqual(sha3256(concatBytes(SPONSOR_ID_DOMAIN_CANONICAL, pubkey)), sponsorId)
+      !bytesEqual(sha3256(concatBytes(SPONSOR_ID_DOMAIN, pubkey)), sponsorId)
     ) {
       return false;
     }
+    const sponsorNonce = parseSafeU64(auth.sponsor_nonce, "sponsor_nonce");
+    const expiryHeight = parseSafeU64(auth.expiry_height, "expiry_height");
+    const maxSponsoredFee = parseSafeU128(auth.max_sponsored_fee, "max_sponsored_fee");
     const s = body.kind.Shielded;
+    const bodyFee = parseSafeU128(s.fee, "fee");
+    if (maxSponsoredFee < bodyFee) {
+      return false;
+    }
     if (auth.target_scope !== null && auth.target_scope !== undefined) {
       if (!s.target_contract) return false;
       if (!bytesEqual(decodeFortAddress(auth.target_scope), decodeFortAddress(s.target_contract))) {
@@ -2295,9 +2371,9 @@ export function verifyFeeSponsorAuth(args: {
       genesisHash,
       profile,
       sponsorId,
-      sponsorNonce: BigInt(auth.sponsor_nonce),
-      maxSponsoredFee: BigInt(auth.max_sponsored_fee),
-      expiryHeight: BigInt(auth.expiry_height),
+      sponsorNonce,
+      maxSponsoredFee,
+      expiryHeight,
       targetScope: auth.target_scope ?? null,
       unsignedBodyDigest,
     });
@@ -2370,7 +2446,7 @@ export function buildZeroNoteSponsoredContractCallTx(params: {
     }
     const zero32 = new Uint8Array(32);
     const callerTag = zkCallerTag(wallet.spendKey, contractBytes, tagSalt);
-    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+    const genesisHash = resolveBuilderGenesisHash(chainId, params.genesisHash);
 
     const pubDigest = computeShieldedPubInputsDigest({
       chainId,
@@ -2656,9 +2732,9 @@ export function buildShieldedDeployTx(params: {
     const selfPayAddr = getWalletShieldedAddress(wallet);
     changeOut =
       change > 0n
-        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("deploy-chg"))
-        : sealDecoyNote();
-    decoyOut = sealDecoyNote();
+        ? sealShieldedNote(selfPayAddr, change, NATIVE_FORT_ASSET_ID, te.encode("deploy-chg"), chainId)
+        : sealDecoyNote(chainId);
+    decoyOut = sealDecoyNote(chainId);
 
     // `PRIVACY-007`: Randomly permute `[out0, out1]` via CSPRNG.
     const swapOutputs = randomBit();
@@ -2688,7 +2764,7 @@ export function buildShieldedDeployTx(params: {
     const zeroContract = new Uint8Array(32);
     const callerTag = zkCallerTag(wallet.spendKey, zeroContract, tagSalt);
     const valCm = zkValueCommitment(0n, valBlind);
-    const genesisHash = params.genesisHash ?? defaultGenesisHash(chainId);
+    const genesisHash = resolveBuilderGenesisHash(chainId, params.genesisHash);
 
     const pubDigest = computeShieldedPubInputsDigest({
       chainId,

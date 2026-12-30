@@ -28,10 +28,27 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: npm ci
 
-      - name: Run full test suite & TypeScript build
+      - name: Build TypeScript & browser bundle
+        run: npm run build
+
+      - name: Verify fort_zk.wasm SHA-256 provenance pin
         run: |
-          npm test
-          npm run build
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const wasmSha = crypto.createHash("sha256").update(fs.readFileSync("wasm/fort_zk.wasm")).digest("hex");
+            const prov = JSON.parse(fs.readFileSync("wasm/fort_zk.wasm.provenance.json", "utf8"));
+            const shielded = fs.readFileSync("src/shielded.ts", "utf8");
+            const m = shielded.match(/FORT_ZK_WASM_SHA256\s*=\s*"([0-9a-f]{64})"/);
+            if (!m) throw new Error("FORT_ZK_WASM_SHA256 pin not found in src/shielded.ts");
+            if (wasmSha !== m[1] || wasmSha !== prov.sha256) {
+              throw new Error(`fort_zk.wasm SHA-256 mismatch: disk=${wasmSha} pin=${m[1]} prov=${prov.sha256}`);
+            }
+            console.log("Verified fort_zk.wasm SHA-256:", wasmSha);
+          '
+
+      - name: Run full test suite
+        run: npm test
 
       - name: Publish to npm with Sigstore provenance attestation
         env:
