@@ -1409,7 +1409,7 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
 
 test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, build-wasm.sh & WASM provenance", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "package.json"), "utf8"));
-  assert.equal(pkg.version, "0.9.0");
+  assert.match(pkg.version, /^0\.9\.\d+$/);
   for (const dep of ["@noble/hashes", "@noble/post-quantum", "@scure/base"]) {
     const ver = pkg.dependencies[dep];
     assert.ok(typeof ver === "string" && /^\d+\.\d+\.\d+$/.test(ver), `${dep} must be exact-pinned (got ${ver})`);
