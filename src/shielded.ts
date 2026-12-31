@@ -23,11 +23,14 @@ import {
   deriveContractAddress,
   deriveShieldedDisplayId,
   encodeFortAddress,
+  FINAL_TESTNET_CHAIN_ID,
   FortKeypair,
   hexToBytes,
   KEM_ALG_ML_KEM_1024,
   KEM_ALG_ML_KEM_768,
+  LEGACY_TESTNET_4080_CHAIN_ID,
   MAINNET_CHAIN_ID,
+  MARANAIA_GENESIS_HASH,
   ML_KEM_1024_CT_BYTES,
   ML_KEM_1024_EK_BYTES,
   ML_KEM_768_CT_BYTES,
@@ -1310,14 +1313,33 @@ export function sealDecoyNote(chainId?: number): { note: ShieldedNote; encrypted
   }
 }
 
+/** Well-known Fortitude chain IDs attempted for FIP-118 `v4` trial decryption when `opts.chainId` is omitted (`FS-V090-3`). */
+const WELL_KNOWN_V4_CHAIN_IDS: readonly number[] = [
+  MAINNET_CHAIN_ID,
+  FINAL_TESTNET_CHAIN_ID,
+  LEGACY_TESTNET_4080_CHAIN_ID,
+];
+
 export interface TryOpenShieldedNoteOptions {
   /**
    * Allow opening non-native asset_id notes (default `false` so non-FORT asset spoofing
    * is rejected on Protocol V8 native shielded note scanning — `[LIB-06]`).
    */
   allowNonNative?: boolean;
-  /** Optional chain ID for attempting FIP-118 `v4` chain- and commitment-bound decryption first. */
+  /**
+   * Optional chain ID for FIP-118 `v4` chain- and commitment-bound decryption.
+   * - When specified, strictly attempts `v4` with this exact `chainId` (preserving strict
+   *   cross-chain isolation so specifying `{ chainId: 4134 }` never opens a `4314` note),
+   *   falling back to legacy `v3` unless `allowLegacyV3: false`.
+   * - When omitted, attempts legacy `v3` (unless `allowLegacyV3: false`) and falls back across
+   *   the well-known Fortitude chain IDs (`4134`, `4314`, `4080`) for `v4` notes (`FS-V090-3`).
+   */
   chainId?: number;
+  /**
+   * Allow legacy `v3` note decryption fallback when `v4` does not match (default `true`).
+   * Set to `false` to require FIP-118 `v4` chain- and commitment-bound notes exclusively.
+   */
+  allowLegacyV3?: boolean;
 }
 
 function normalizeWireBytes(raw: number[] | Uint8Array | string, label: string): Uint8Array {
@@ -1364,34 +1386,51 @@ export function tryOpenShieldedNote(
     if (noteKemAlg === KEM_ALG_ML_KEM_1024) {
       if (kemCt.length !== ML_KEM_1024_CT_BYTES) return null;
       sharedSecret = ml_kem1024.decapsulate(kemCt, wallet.viewing.decapsulationKey);
-      let matched = false;
-      if (opts?.chainId !== undefined) {
-        const etag4 = deriveEphemeralTagV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt);
+      const tryV4 = (cid: number): Uint8Array | null => {
+        const etag4 = deriveEphemeralTagV4(noteKemAlg, sharedSecret!, cid, expectedCommitment, kemCt);
         if (
           etag4[0] === epTag[0] &&
           etag4[1] === epTag[1] &&
           etag4[2] === epTag[2] &&
           etag4[3] === epTag[3] &&
-          bytesEqual(computeNoteMacV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt, ct), mac)
+          bytesEqual(computeNoteMacV4(noteKemAlg, sharedSecret!, cid, expectedCommitment, kemCt, ct), mac)
         ) {
-          ks = deriveKeystreamV4(noteKemAlg, sharedSecret, opts.chainId, expectedCommitment, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
-          matched = true;
+          return deriveKeystreamV4(noteKemAlg, sharedSecret!, cid, expectedCommitment, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
+        }
+        return null;
+      };
+      const tryV3 = (): Uint8Array | null => {
+        const etag3 = deriveEphemeralTagV3(noteKemAlg, sharedSecret!, kemCt);
+        if (
+          etag3[0] === epTag[0] &&
+          etag3[1] === epTag[1] &&
+          etag3[2] === epTag[2] &&
+          etag3[3] === epTag[3] &&
+          bytesEqual(computeNoteMacV3(noteKemAlg, sharedSecret!, kemCt, ct), mac)
+        ) {
+          return deriveKeystreamV3(noteKemAlg, sharedSecret!, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
+        }
+        return null;
+      };
+      const allowLegacyV3 = opts?.allowLegacyV3 !== false;
+      if (opts?.chainId !== undefined) {
+        ks = tryV4(opts.chainId);
+        if (!ks && allowLegacyV3) {
+          ks = tryV3();
+        }
+      } else {
+        if (allowLegacyV3) {
+          ks = tryV3();
+        }
+        if (!ks) {
+          for (const candidateChainId of WELL_KNOWN_V4_CHAIN_IDS) {
+            ks = tryV4(candidateChainId);
+            if (ks) break;
+          }
         }
       }
-      if (!matched) {
-        const etag3 = deriveEphemeralTagV3(noteKemAlg, sharedSecret, kemCt);
-        if (
-          etag3[0] !== epTag[0] ||
-          etag3[1] !== epTag[1] ||
-          etag3[2] !== epTag[2] ||
-          etag3[3] !== epTag[3]
-        ) {
-          return null;
-        }
-        if (!bytesEqual(computeNoteMacV3(noteKemAlg, sharedSecret, kemCt, ct), mac)) {
-          return null;
-        }
-        ks = deriveKeystreamV3(noteKemAlg, sharedSecret, kemCt, FIXED_NOTE_PLAINTEXT_LEN);
+      if (!ks) {
+        return null;
       }
     } else if (noteKemAlg === KEM_ALG_ML_KEM_768) {
       if (kemCt.length !== ML_KEM_768_CT_BYTES) return null;
@@ -1480,8 +1519,33 @@ export function scanOwnedNotes(
 // Canonical ShieldedPublicInputs Digest & Client-Side KoalaBear FRI STARK Transaction Builders
 // ================================================================================================
 
-export function defaultGenesisHash(chainId: number): Uint8Array {
+/**
+ * Computes the legacy chain-ID-only deterministic genesis hash
+ * `SHA3-256("fort:genesis:v1:" || u64le(chainId))`, matching Rust
+ * `fort_node::types::default_genesis_hash(chain_id)` for local `--dev` nodes launched
+ * without a `GenesisDocument` and pre-v0.8.10 historical archives.
+ */
+export function legacyDefaultGenesisHash(chainId: number): Uint8Array {
   return sha3256(concatBytes(GENESIS_DOMAIN, u64le(chainId)));
+}
+
+/**
+ * Returns the canonical default 32-byte genesis hash for `chainId` (`LIVE-004`):
+ * - For Maranaia Testnet (`chainId === 4314`): returns the pinned `MARANAIA_GENESIS_HASH`
+ *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.8.10.json`,
+ *   `0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad`).
+ * - For all other chain IDs (e.g., `4080`, custom local devnets): returns
+ *   `legacyDefaultGenesisHash(chainId)`.
+ *
+ * When targeting a local `--dev` node on chain `4314` without `--genesis`, pass
+ * `hexToBytes(status.genesis_hash)` from `rpc.getStatus()` or `legacyDefaultGenesisHash(4314)`
+ * explicitly as `genesisHash` / `expectedGenesisHash`.
+ */
+export function defaultGenesisHash(chainId: number): Uint8Array {
+  if (chainId === FINAL_TESTNET_CHAIN_ID) {
+    return hexToBytes(MARANAIA_GENESIS_HASH);
+  }
+  return legacyDefaultGenesisHash(chainId);
 }
 
 function resolveBuilderGenesisHash(chainId: number, genesisHash?: Uint8Array): Uint8Array {

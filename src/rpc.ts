@@ -8,6 +8,8 @@ import {
   deriveFortAddress,
   hexToBytes,
   MAINNET_CHAIN_ID,
+  MAINNET_GENESIS_HASH,
+  MARANAIA_GENESIS_HASH,
   sha3256,
   stringifyJsonWithBigInt,
   TxEnvelope,
@@ -41,12 +43,7 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet-maranaia.fortitude.grexie.com";
 export const DEFAULT_MAINNET_RPC_URL = "https://rpc.mainnet.fortitude.grexie.com";
 
-/** Pinned Maranaia Testnet (`Chain 4314`) `GenesisDocument::canonical_hash()` (`PQ-004`). */
-export const MARANAIA_GENESIS_HASH =
-  "0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad" as const;
-
-/** Pinned Fortitude Mainnet (`Chain 4134`) genesis hash (`null` until Mainnet genesis ceremony; fail-closed on `4134` when omitted — `PQ-004`). */
-export const MAINNET_GENESIS_HASH: string | null = null;
+export { MAINNET_GENESIS_HASH, MARANAIA_GENESIS_HASH } from "./crypto.js";
 
 /**
  * Separately distributed pinned Fortitude v0.6.0 Testnet (Chain 4314, Protocol V10 Multi-Operator BFT

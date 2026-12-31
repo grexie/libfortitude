@@ -10,10 +10,12 @@ import {
   buildShieldedTransferTx,
   buildZeroNoteSponsoredContractCallTx,
   bytesToHex,
+  CALLER_TAG_AUTH_L2_PROGRAM,
   computeBlockHeaderHash,
   computeFrcDomainSeparator,
   computeLocalNoteMerklePath,
   computeReceiptDigest,
+  computeShieldedPubInputsDigest,
   computeUnifiedStateRoot,
   computeWeightedCommitteeRoot,
   computeWeightedHandoverDigestV3,
@@ -35,6 +37,7 @@ import {
   getStandardFrcCircuit,
   hexToBytes,
   initFortZk,
+  legacyDefaultGenesisHash,
   MAINNET_CHAIN_ID,
   MAINNET_GENESIS_HASH,
   MARANAIA_GENESIS_HASH,
@@ -42,6 +45,7 @@ import {
   mlDsa65FromSeed,
   PROTOCOL_VERSION_V17_090,
   proveForlicaCircuit,
+  scanOwnedNotes,
   sealShieldedNote,
   selectCappedCommittee,
   sha3256,
@@ -55,10 +59,13 @@ import {
   verifyFeeSponsorAuth,
   verifyReceiptAgainstCertificate,
   WebAuthnPrfWallet,
+  zkCallerTag,
   zkNullifier,
   zkPoseidon2HashBytes,
+  zkProveFip114L2,
   zkVerifyFip114L2,
   type FinalityCertificateJson,
+  type ShieldedNoteRecord,
   type TxReceipt,
 } from "../src/index.js";
 
@@ -326,12 +333,21 @@ test("[SDK-004] Committee 1952B guard, default v3 weighted handover, RPC address
   }
 });
 
-test("[PQ-004] Pinned MARANAIA_GENESIS_HASH / MAINNET_GENESIS_HASH, Mainnet fail-closed receipt & builder checks", async () => {
+test("[PQ-004 + LIVE-004] Pinned MARANAIA_GENESIS_HASH / defaultGenesisHash(4314), legacyDefaultGenesisHash, Mainnet fail-closed receipt & builder checks", async () => {
   await initFortZk();
   assert.equal(
     MARANAIA_GENESIS_HASH,
     "0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad"
   );
+  assert.equal(
+    "0x" + bytesToHex(defaultGenesisHash(4314)),
+    MARANAIA_GENESIS_HASH
+  );
+  assert.equal(
+    bytesToHex(legacyDefaultGenesisHash(4314)),
+    "79c5bed52116e8416992857aa4c56ef8a3523dabb480bcf6d9274554b0cf51cd"
+  );
+  assert.deepEqual(defaultGenesisHash(4080), legacyDefaultGenesisHash(4080));
   assert.equal(MAINNET_GENESIS_HASH, null);
   assert.equal(PROTOCOL_VERSION_V17_090, 17);
 
@@ -447,7 +463,7 @@ test("[PQ-004] Pinned MARANAIA_GENESIS_HASH / MAINNET_GENESIS_HASH, Mainnet fail
     getBlock: async () => ({ header, receipts: [receipt] }),
   } as unknown as FortitudeRpcClient;
 
-  // Passes when MARANAIA_GENESIS_HASH is passed
+  // Passes when MARANAIA_GENESIS_HASH is passed AND when expectedGenesisHash is omitted (LIVE-004)
   assert.equal(
     await verifyReceiptAgainstCertificate(
       fakeRpc,
@@ -461,6 +477,53 @@ test("[PQ-004] Pinned MARANAIA_GENESIS_HASH / MAINNET_GENESIS_HASH, Mainnet fail
     ),
     true
   );
+  assert.equal(
+    await verifyReceiptAgainstCertificate(
+      fakeRpc,
+      receipt,
+      cert,
+      bytesToHex(txHash),
+      roster,
+      3,
+      4314
+    ),
+    true
+  );
+  // Retired pre-v0.8.10 / --dev 79c5bed5... cert on 4314 fails by default ("genesis") unless
+  // caller explicitly passes expectedGenesisHash = legacyDefaultGenesisHash(4314)
+  const devGen4314 = legacyDefaultGenesisHash(4314);
+  const devCert4314: FinalityCertificateJson = {
+    ...cert,
+    genesis_hash: bytesToHex(devGen4314),
+    attestations: validators.slice(0, 3).map((v) => {
+      const digest = sha3256(
+        concatBytes(
+          te.encode("fort:ckpt:v2:"),
+          u64le(4314),
+          devGen4314,
+          u32le(17),
+          u64le(10),
+          u64le(1_798_600_000_000),
+          blockHash,
+          stateR,
+          accR,
+          noteR,
+          nullR,
+          manifestHash,
+          v.addressBytes
+        )
+      );
+      return {
+        ...cert.attestations[0],
+        genesis_hash: bytesToHex(devGen4314),
+        validator: v.address,
+        pubkey: bytesToHex(v.publicKey),
+        signature: bytesToHex(signMlDsa65(v.secretKey, digest)),
+      };
+    }),
+  };
+  assert.equal(finalityRejection(devCert4314, 4314, roster, 3), "genesis");
+  assert.equal(finalityRejection(devCert4314, 4314, roster, 3, devGen4314), null);
   // Fails closed on Mainnet 4134 when expectedGenesisHash is omitted
   const mainnetCert = {
     ...cert,
@@ -548,9 +611,76 @@ test("[PQ-004] Pinned MARANAIA_GENESIS_HASH / MAINNET_GENESIS_HASH, Mainnet fail
       }),
     /genesisHash/
   );
+
+  // LIVE-004: Omitting genesisHash on Maranaia 4314 binds shielded tx proofs to MARANAIA_GENESIS_HASH
+  // (NOT retired legacyDefaultGenesisHash(4314))!
+  const defaultMaranaiaTx = buildZeroNoteSponsoredContractCallTx({
+    wallet,
+    contractAddress: contractAddr,
+    payload: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+    contractEnforcesReplayProtection: true,
+    chainId: 4314,
+  });
+  const targetBytes = decodeFortAddress(contractAddr);
+  const expectedTag = zkCallerTag(wallet.spendKey, targetBytes, null);
+  const makePubDigest = (gh: Uint8Array) =>
+    computeShieldedPubInputsDigest({
+      chainId: 4314,
+      genesisHash: gh,
+      anchorRoot: new Uint8Array(32),
+      nullifiers: [],
+      outputCommitments: [],
+      encryptedNotes: [],
+      attachedValueCommitment: new Uint8Array(32),
+      disclosedValue: null,
+      hasModeBDeposit: false,
+      fee: 0n,
+      gasLimit: defaultMaranaiaTx.body.gas_limit,
+      gasPrice: BigInt(defaultMaranaiaTx.body.gas_price),
+      readSet: [],
+      writeSet: [],
+      callerTag: expectedTag,
+      targetContractBytes: targetBytes,
+      deploySalt: null,
+      payload: new Uint8Array([0xde, 0xad, 0xbe, 0xef]),
+    });
+  const probeMaranaia = zkProveFip114L2({
+    program: CALLER_TAG_AUTH_L2_PROGRAM,
+    init_regs_hex: [],
+    digests_hex: [bytesToHex(zkPoseidon2HashBytes(wallet.spendKey)), "00".repeat(32)],
+    values: [],
+    active_flag: true,
+    merkle_paths: [],
+    public_blocks_hex: [
+      bytesToHex(zkPoseidon2HashBytes(targetBytes)),
+      bytesToHex(expectedTag),
+      bytesToHex(zkPoseidon2HashBytes(makePubDigest(maranaiaGen))),
+    ],
+  });
+  const probeLegacy = zkProveFip114L2({
+    program: CALLER_TAG_AUTH_L2_PROGRAM,
+    init_regs_hex: [],
+    digests_hex: [bytesToHex(zkPoseidon2HashBytes(wallet.spendKey)), "00".repeat(32)],
+    values: [],
+    active_flag: true,
+    merkle_paths: [],
+    public_blocks_hex: [
+      bytesToHex(zkPoseidon2HashBytes(targetBytes)),
+      bytesToHex(expectedTag),
+      bytesToHex(zkPoseidon2HashBytes(makePubDigest(devGen4314))),
+    ],
+  });
+  const emittedProof = Uint8Array.from(defaultMaranaiaTx.witness.Shielded.stark_proof);
+  assert.equal(
+    zkVerifyFip114L2(probeMaranaia.verifierId, emittedProof, probeMaranaia.statementEnvelope).proofWeight,
+    1
+  );
+  assert.throws(() =>
+    zkVerifyFip114L2(probeLegacy.verifierId, emittedProof, probeLegacy.statementEnvelope)
+  );
 });
 
-test("[PQ-008] Shielded tx builders use chain-and-commitment-bound v4 AEAD rejecting cross-chain decryption", async () => {
+test("[PQ-008 + FS-V090-3] Shielded tx builders use chain-and-commitment-bound v4 AEAD with safe well-known chainId fallback and strict cross-chain isolation", async () => {
   await initFortZk();
   const alice = WebAuthnPrfWallet.fromMasterSecret(fill32(0x88), 0);
   const bob = WebAuthnPrfWallet.fromMasterSecret(fill32(0x89), 0);
@@ -578,11 +708,61 @@ test("[PQ-008] Shielded tx builders use chain-and-commitment-bound v4 AEAD rejec
     (n, i) => tryOpenShieldedNote(bob, Uint8Array.from(xferCms[i]), n, { chainId: 4314 }) !== null
   );
   assert.notEqual(bobIdx, -1);
-  // MUST fail without chainId (v3 fallback rejected by v4 MAC) and on wrong chainId 4134!
-  assert.equal(tryOpenShieldedNote(bob, Uint8Array.from(xferCms[bobIdx]), xferNotes[bobIdx]), null);
+  // FS-V090-3: When opts is omitted, well-known chain ID fallback (4134/4314/4080) recovers V4 notes!
+  const bobRecs: ShieldedNoteRecord[] = xferNotes.map((encrypted_note, leaf_index) => ({
+    leaf_index,
+    commitment: xferCms[leaf_index],
+    encrypted_note,
+  }));
+  const openedNoOpts = tryOpenShieldedNote(bob, Uint8Array.from(xferCms[bobIdx]), xferNotes[bobIdx]);
+  assert.ok(openedNoOpts, "FS-V090-3: tryOpenShieldedNote without opts must recover V4 note for well-known chain 4314");
+  assert.equal(openedNoOpts.value, 1_000_000_000_000_000_000n);
+  const scannedNoOpts = scanOwnedNotes(bob, bobRecs);
+  assert.equal(scannedNoOpts.length, 1, "FS-V090-3: scanOwnedNotes without opts must recover V4 transfer note");
+  assert.equal(scannedNoOpts[0].value, 1_000_000_000_000_000_000n);
+  // Alice's V4 change note is also recovered by scanOwnedNotes(alice, recs) without opts
+  const aliceChangeNoOpts = scanOwnedNotes(alice, bobRecs);
+  assert.equal(aliceChangeNoOpts.length, 1);
+  assert.equal(aliceChangeNoOpts[0].value, 5_000_000_000_000_000_000n - 1_000_000_000_000_000_000n - 50_000_000_000n);
+  // Strict cross-chain isolation MUST hold when chainId is specified (proves V4 MAC rejects wrong chain AND is not V3)!
   assert.equal(
     tryOpenShieldedNote(bob, Uint8Array.from(xferCms[bobIdx]), xferNotes[bobIdx], { chainId: 4134 }),
     null
+  );
+  assert.deepEqual(scanOwnedNotes(bob, bobRecs, { chainId: 4134 }), []);
+  assert.deepEqual(scanOwnedNotes(alice, bobRecs, { chainId: 4134 }), []);
+
+  // Well-known fallback also covers Mainnet 4134 and legacy 4080 V4 notes while preserving isolation,
+  // and does NOT open V4 notes for non-well-known custom chain IDs when opts is omitted.
+  for (const cid of [4134, 4314, 4080]) {
+    const s = sealShieldedNote(bob.shieldedPaymentAddress, 777n, undefined, new Uint8Array(), cid);
+    const rec: ShieldedNoteRecord = {
+      leaf_index: 0,
+      commitment: Array.from(s.note.commitment),
+      encrypted_note: s.encrypted,
+    };
+    const otherCid = cid === 4134 ? 4314 : 4134;
+    assert.equal(scanOwnedNotes(bob, [rec]).length, 1);
+    assert.equal(scanOwnedNotes(bob, [rec], { chainId: cid }).length, 1);
+    assert.equal(scanOwnedNotes(bob, [rec], { chainId: otherCid }).length, 0);
+  }
+  const customChainNote = sealShieldedNote(bob.shieldedPaymentAddress, 888n, undefined, new Uint8Array(), 9999);
+  assert.equal(tryOpenShieldedNote(bob, customChainNote.note.commitment, customChainNote.encrypted), null);
+  assert.equal(
+    tryOpenShieldedNote(bob, customChainNote.note.commitment, customChainNote.encrypted, { chainId: 9999 })?.value,
+    888n
+  );
+  // allowLegacyV3: false rejects legacy v3 notes while accepting v4 notes
+  assert.equal(
+    tryOpenShieldedNote(alice, sealed.note.commitment, sealed.encrypted, { allowLegacyV3: false }),
+    null
+  );
+  assert.equal(
+    tryOpenShieldedNote(bob, Uint8Array.from(xferCms[bobIdx]), xferNotes[bobIdx], {
+      chainId: 4314,
+      allowLegacyV3: false,
+    })?.value,
+    1_000_000_000_000_000_000n
   );
 
   // Contract call tx change output
@@ -601,6 +781,7 @@ test("[PQ-008] Shielded tx builders use chain-and-commitment-bound v4 AEAD rejec
     (n, i) => tryOpenShieldedNote(alice, Uint8Array.from(callCms[i]), n, { chainId: 4314 }) !== null
   );
   assert.notEqual(callIdx, -1);
+  assert.ok(tryOpenShieldedNote(alice, Uint8Array.from(callCms[callIdx]), callNotes[callIdx]));
   assert.equal(
     tryOpenShieldedNote(alice, Uint8Array.from(callCms[callIdx]), callNotes[callIdx], { chainId: 4134 }),
     null
@@ -621,6 +802,7 @@ test("[PQ-008] Shielded tx builders use chain-and-commitment-bound v4 AEAD rejec
     (n, i) => tryOpenShieldedNote(alice, Uint8Array.from(depCms[i]), n, { chainId: 4314 }) !== null
   );
   assert.notEqual(depIdx, -1);
+  assert.ok(tryOpenShieldedNote(alice, Uint8Array.from(depCms[depIdx]), depNotes[depIdx]));
   assert.equal(
     tryOpenShieldedNote(alice, Uint8Array.from(depCms[depIdx]), depNotes[depIdx], { chainId: 4134 }),
     null

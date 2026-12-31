@@ -1427,7 +1427,15 @@ test("v0.4.6 R6 [A11] verifies exact Rust-produced replayable ArchiveRegistry.fo
   }
   const raw = JSON.parse(fs.readFileSync(path.join(vecDir, "a11-replayable.json"), "utf8"));
   if (raw.cert_seg5) {
-    assert(verifyFinalityCertificate(raw.cert_seg5, raw.chain_id, raw.roster, raw.min_quorum));
+    assert(
+      verifyFinalityCertificate(
+        raw.cert_seg5,
+        raw.chain_id,
+        raw.roster,
+        raw.min_quorum,
+        hexToBytes(raw.genesis_hash_hex)
+      )
+    );
     assert.equal(raw.cert_seg5.height, 5);
     assert.equal(raw.cert_reg6.height, 6);
     assert.equal(raw.range_length, 2500);

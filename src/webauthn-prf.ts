@@ -7,7 +7,7 @@
  *
  * The 32-byte PRF output is deterministically expanded via domain-separated FIPS 202 SHAKE256 into:
  *   1. ML-DSA-65 signing keypair (`fort1...` public address & transaction signer)
- *   2. ML-KEM-768 viewing keypair (shielded note decryption)
+ *   2. ML-KEM-1024 viewing keypair (shielded note decryption)
  *   3. 32-byte shielded `spendKey` & `spendPk` (nullifiers & anonymous contract `caller-tag`s)
  */
 
@@ -117,7 +117,7 @@ export class WebAuthnPrfWallet {
     return this.#identity;
   }
 
-  /** ML-KEM-768 shielded viewing keypair; throws once `zeroize()` has been called (`SDK-009`). */
+  /** ML-KEM-1024 shielded viewing keypair; throws once `zeroize()` has been called (`SDK-009`). */
   get viewing(): FortKemKeypair {
     this.assertNotZeroized();
     return this.#viewing;
