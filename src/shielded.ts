@@ -109,7 +109,9 @@ const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
 const ACL_DOMAIN = te.encode("fort:tx:acl:v1:");
 const ENC_NOTE_SINGLE_DOMAIN = te.encode("fort:enc-note:v1:");
 const ENC_NOTE_SINGLE_DOMAIN_V2 = te.encode("fort:enc-note:v2:");
+const ENC_NOTE_SINGLE_DOMAIN_V3 = te.encode("fort:enc-note:v3:");
 const ENC_NOTES_HASH_DOMAIN = te.encode("fort:enc-notes:v1:");
+const ENC_NOTES_HASH_DOMAIN_V2 = te.encode("fort:enc-notes:v2:");
 const ETAG_DOMAIN = te.encode("fort:etag:v1:");
 const ENC_KEY_DOMAIN = te.encode("fort:enc:v1:");
 const MAC_DOMAIN = te.encode("fort:mac:v1:");
@@ -1533,6 +1535,36 @@ function hashEncryptedNotes(notes: EncryptedNote[]): Uint8Array {
   return sha3256(concatBytes(...chunks));
 }
 
+/**
+ * Protocol V17+ (`PQ-010` / `G2.5`) canonical encrypted-note list digest matching Rust
+ * `fort_crypto::hash_encrypted_notes_for_protocol(notes, 17)`: absorbs `kem_alg` unconditionally
+ * under `b"fort:enc-note:v3:"` and frames the list under `b"fort:enc-notes:v2:"`.
+ */
+function hashEncryptedNotesV2(notes: EncryptedNote[]): Uint8Array {
+  const chunks: Uint8Array[] = [ENC_NOTES_HASH_DOMAIN_V2, u32le(notes.length)];
+  for (const n of notes) {
+    const kemCt = normalizeWireBytes(n.kem_ciphertext as number[] | Uint8Array | string, "kem_ciphertext");
+    const ct = normalizeWireBytes(n.ciphertext as number[] | Uint8Array | string, "ciphertext");
+    const etag = normalizeWireBytes(n.ephemeral_tag as number[] | Uint8Array | string, "ephemeral_tag");
+    const mac = normalizeWireBytes(n.mac as number[] | Uint8Array | string, "mac");
+    const kemAlg = n.kem_alg ?? (kemCt.length === ML_KEM_1024_CT_BYTES ? ACTIVE_KEM_ALG : KEM_ALG_ML_KEM_768);
+    const h = sha3256(
+      concatBytes(
+        ENC_NOTE_SINGLE_DOMAIN_V3,
+        new Uint8Array([kemAlg]),
+        u32le(kemCt.length),
+        kemCt,
+        etag,
+        u32le(ct.length),
+        ct,
+        mac
+      )
+    );
+    chunks.push(h);
+  }
+  return sha3256(concatBytes(...chunks));
+}
+
 function encodeStateKeys(keys: StateKey[]): Uint8Array {
   const parts: Uint8Array[] = [u32le(keys.length)];
   for (const k of keys) {
@@ -1564,7 +1596,10 @@ export function computeShieldedPubInputsDigest(args: {
   targetContractBytes: Uint8Array;
   deploySalt: Uint8Array | null;
   payload: Uint8Array;
+  /** Protocol version controlling encrypted-notes digest domain (`>= 17` uses `v2`/`v3` per `PQ-010`; defaults to `17`). */
+  protocolVersion?: number;
 }): Uint8Array {
+  const protocolVersion = args.protocolVersion ?? 17;
   const chunks: Uint8Array[] = [
     PROOF_CHALLENGE_DOMAIN,
     u64le(args.chainId),
@@ -1574,7 +1609,9 @@ export function computeShieldedPubInputsDigest(args: {
     ...args.nullifiers,
     u32le(args.outputCommitments.length),
     ...args.outputCommitments,
-    hashEncryptedNotes(args.encryptedNotes),
+    protocolVersion >= 17
+      ? hashEncryptedNotesV2(args.encryptedNotes)
+      : hashEncryptedNotes(args.encryptedNotes),
     args.attachedValueCommitment,
   ];
   if (args.disclosedValue !== null) {
