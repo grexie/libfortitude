@@ -103,6 +103,28 @@ test("FIP-103 Mode B0 zero-note caller_tag STARK & FeeSponsorAuth round-trip", a
   const wrongScope = { ...auth, target_scope: fip103SponsorRegistryAddress() };
   assert.equal(verifyFeeSponsorAuth({ auth: wrongScope, body: env.body, genesisHash }), false);
 
+  // PQ-004: Protocol V17 unsigned sponsored body digest absorbs kem_alg via hashEncryptedNotesV2
+  const withNote1024 = structuredClone(env.body);
+  withNote1024.kind.Shielded.encrypted_notes = [
+    {
+      kem_alg: 2,
+      kem_ciphertext: new Array(1568).fill(0x11),
+      ephemeral_tag: [1, 2, 3, 4],
+      ciphertext: [5, 6, 7, 8],
+      mac: new Array(32).fill(0x22),
+    },
+  ];
+  const withNote768 = structuredClone(withNote1024);
+  withNote768.kind.Shielded.encrypted_notes[0].kem_alg = 1;
+  assert.notEqual(
+    bytesToHex(computeUnsignedSponsoredBodyDigest(withNote1024, 17)),
+    bytesToHex(computeUnsignedSponsoredBodyDigest(withNote768, 17))
+  );
+  assert.notEqual(
+    bytesToHex(computeUnsignedSponsoredBodyDigest(withNote1024, 17)),
+    bytesToHex(computeUnsignedSponsoredBodyDigest(withNote1024, 16))
+  );
+
   // Sponsor registry address + funding payload encoding
   const regAddr = fip103SponsorRegistryAddress();
   assert.ok(regAddr.startsWith("fort1"));

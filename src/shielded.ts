@@ -106,7 +106,7 @@ export const CALLER_TAG_AUTH_L2_PROGRAM = {
  * before calling `WebAssembly.instantiate()`.
  */
 export const FORT_ZK_WASM_SHA256 =
-  "c3e8e5c0ae340cf99ea366555541f94696f9d63b49a30450edbe1288ef3e394b";
+  "4c2f15c523508dffb59af3c3183c78d28ec56125d8eb0b1569d94ee49fc6c0ec";
 
 const te = new TextEncoder();
 const GENESIS_DOMAIN = te.encode("fort:genesis:v1:");
@@ -2305,10 +2305,12 @@ export function deriveSponsorId(sponsorPubkey: Uint8Array): Uint8Array {
 
 /**
  * Computes canonical binary SHA3-256 digest of a shielded transaction body EXCLUDING `fee_sponsor`,
- * byte-for-byte identical to Rust `TxBody::unsigned_sponsored_body_digest()`.
+ * byte-for-byte identical to Rust `TxBody::unsigned_sponsored_body_digest_for_protocol(protocol_version)`.
+ * Defaults to Protocol V17 (`hashEncryptedNotesV2`, absorbing `kem_alg` unconditionally — `PQ-004`).
  */
 export function computeUnsignedSponsoredBodyDigest(
-  body: ShieldedTxEnvelope["body"]
+  body: ShieldedTxEnvelope["body"],
+  protocolVersion = 17
 ): Uint8Array {
   const s = body.kind.Shielded;
   const anchorRoot = normalizeWireBytes(s.anchor_root, "anchor_root");
@@ -2341,7 +2343,9 @@ export function computeUnsignedSponsoredBodyDigest(
     ...nfs,
     u32le(outCms.length),
     ...outCms,
-    hashEncryptedNotes(s.encrypted_notes),
+    protocolVersion >= 17
+      ? hashEncryptedNotesV2(s.encrypted_notes)
+      : hashEncryptedNotes(s.encrypted_notes),
     valCm,
   ];
   if (s.disclosed_value !== null && s.disclosed_value !== undefined) {
@@ -2412,12 +2416,16 @@ export function signFeeSponsorAuth(args: {
   expiryHeight: number | bigint;
   targetScope: string | null;
   sponsorKeypair: FortKeypair;
+  protocolVersion?: number;
 }): FeeSponsorAuth {
   const sponsorNonce = parseSafeU64(args.sponsorNonce, "sponsorNonce");
   const expiryHeight = parseSafeU64(args.expiryHeight, "expiryHeight");
   const maxSponsoredFee = parseSafeU128(args.maxSponsoredFee, "maxSponsoredFee");
   const sponsorId = deriveSponsorId(args.sponsorKeypair.publicKey);
-  const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(args.body);
+  const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(
+    args.body,
+    args.protocolVersion ?? 17
+  );
   const digest = computeFeeSponsorSigningDigest({
     chainId: args.body.chain_id,
     genesisHash: args.genesisHash,
@@ -2450,6 +2458,7 @@ export function verifyFeeSponsorAuth(args: {
   auth: FeeSponsorAuth;
   body: ShieldedTxEnvelope["body"];
   genesisHash: Uint8Array;
+  protocolVersion?: number;
 }): boolean {
   try {
     const { auth, body, genesisHash } = args;
@@ -2479,7 +2488,10 @@ export function verifyFeeSponsorAuth(args: {
         return false;
       }
     }
-    const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(body);
+    const unsignedBodyDigest = computeUnsignedSponsoredBodyDigest(
+      body,
+      args.protocolVersion ?? 17
+    );
     const digest = computeFeeSponsorSigningDigest({
       chainId: body.chain_id,
       genesisHash,
