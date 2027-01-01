@@ -231,7 +231,18 @@ node -e '
     contracts[name] = entry;
   }
   const scopedPath = path.join(rootDir, "src/circuits/FRC2634ScopedPermit.circuits.json");
-  const resolvedFortswapCommit = fortswapCommit || "7934b92365eb351489293529572f57c71fe01f19";
+  const existingProvPath = path.join(rootDir, "contracts/contracts.provenance.json");
+  const existingProv = fs.existsSync(existingProvPath)
+    ? JSON.parse(fs.readFileSync(existingProvPath, "utf8"))
+    : null;
+  const resolvedFortswapCommit =
+    (fortswapCommit && /^[0-9a-f]{40}$/.test(fortswapCommit) ? fortswapCommit : null) ||
+    (existingProv?.fortswap_commit && /^[0-9a-f]{40}$/.test(existingProv.fortswap_commit)
+      ? existingProv.fortswap_commit
+      : null);
+  if (!resolvedFortswapCommit) {
+    throw new Error("Unable to resolve 40-char fortswap_commit; pass --fortswap-repo <path>");
+  }
   const extra_circuits = {
     FRC2634ScopedPermit: {
       source_repo: "https://github.com/grexie/fortswap-ri",

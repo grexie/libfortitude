@@ -260,7 +260,7 @@ export type TreasuryPoolDestination =
 /**
  * Resolves the active `FIP-101` / `FIP-116` (`fip101-dao-v2`) vesting destination for any of the 5
  * genesis pools on Mainnet (`4134`) or Maranaia Testnet (`4314`) (`Codex SDK-001`, `MONETARY-012`).
- * - Role `0` (`grexie_treasury`): pinned KoalaBear `forts2:` shielded wallet (10M, 10y).
+ * - Role `0` (`grexie_treasury`): pinned KoalaBear `forts3:` shielded wallet (10M, 10y).
  * - Roles `1..=4` (`ecosystem_grants`, `community_adoption`, `security_research`,
  *   `sponsored_transactions`): deterministic on-chain Fortitude Grants DAO contract pool (20y).
  */
@@ -353,7 +353,7 @@ export interface MainnetTreasuryRecipientOptions {
 }
 
 /**
- * Returns the active pinned KoalaBear `forts2:` shielded wallet recipient for `grexie_treasury`.
+ * Returns the active pinned KoalaBear `forts3:` shielded wallet recipient for `grexie_treasury`.
  * Under `FIP-101` / `FIP-116` (`fip101-dao-v2`), roles `1..=4` vest directly into the on-chain
  * Fortitude Grants DAO contract rather than EOA wallets — calling this with a DAO role throws by
  * default (directing callers to `treasuryPoolDestination(chainId, role)` or

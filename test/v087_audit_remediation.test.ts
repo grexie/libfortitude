@@ -35,6 +35,7 @@ import {
   decodeShieldedAddress,
   decodeU128Le,
   defaultGenesisHash,
+  legacyDefaultGenesisHash,
   deriveAddressBytes,
   deriveFrc2634PermitCommitment,
   deriveFrc2634RevokeNullifier,
@@ -677,7 +678,7 @@ test("[SDK-006 + Grok SDK-002] Strict BFT quorum floor enforced on ALL networks 
   assert.equal(strictBftQuorum(4), 3);
 
   for (const chainId of [4134, 4314, 9999]) {
-    const gen = defaultGenesisHash(chainId);
+    const gen = chainId === 4134 ? legacyDefaultGenesisHash(chainId) : defaultGenesisHash(chainId);
     const accR = fill32(0x11);
     const noteR = fill32(0x22);
     const nullR = fill32(0x33);
@@ -1449,9 +1450,9 @@ test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, buil
   const cpWasmPos = wasmScript.indexOf('cp "$BUILT_WASM" "$ROOT_DIR/wasm/fort_zk.wasm"');
   assert.ok(pinCheckPos > 0 && cpWasmPos > pinCheckPos, "build-wasm.sh must verify pin BEFORE overwriting wasm/fort_zk.wasm");
 
-  // README reflects v0.9.0 / Protocol V17 (no stale v0.5.4/v0.5.5 references)
+  // README reflects v0.9.2 / Protocol V17 (no stale v0.5.4/v0.5.5 references)
   const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8");
-  assert.ok(readme.includes("v0.9.0"));
+  assert.ok(readme.includes("v0.9.2"));
   assert.ok(!readme.includes("0.9.0-rc1"));
   assert.ok(readme.includes("Protocol V17"));
   assert.ok(!readme.includes("v0.5.4") && !readme.includes("v0.5.5"));
@@ -1819,7 +1820,7 @@ test("[FRC-005] FRC-134 ResizeCoSig binds genesisHash, Veto v2 binds buckets, & 
   const contractAddress = encodeFortAddress(fill32(0xf1));
   const bucketId = fill32(0xf2);
   const genA = defaultGenesisHash(4314);
-  const genB = defaultGenesisHash(4134);
+  const genB = legacyDefaultGenesisHash(4134);
 
   const dA = computeFrc134ResizeCoSigDigest({
     chainId: 4314,

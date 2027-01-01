@@ -29,8 +29,10 @@ import {
   deriveFrc2634RevokeNullifier,
   deriveFrc2634SpenderCommit,
   deriveSponsorId,
+  encodeCustodySealedEnvelope,
   encodeFortAddress,
   encodeL2Proof,
+  encodeShieldedAddressV3,
   finalityRejection,
   Fip109LightClient,
   FortitudeRpcClient,
@@ -223,7 +225,7 @@ test("[SDK-003] proveForlicaCircuit requires witness.chainId (emitting FTL2PF02)
     "utf8"
   );
   const buildPos = ciYaml.indexOf("npm run build");
-  const wasmCheckPos = ciYaml.indexOf("FORT_ZK_WASM_SHA256");
+  const wasmCheckPos = ciYaml.indexOf("npm run verify:provenance");
   const testPos = ciYaml.indexOf("npm test");
   assert.ok(buildPos > 0 && wasmCheckPos > buildPos && testPos > wasmCheckPos);
 });
@@ -528,7 +530,7 @@ test("[PQ-004 + LIVE-004] Pinned MARANAIA_GENESIS_HASH / defaultGenesisHash(4314
   const mainnetCert = {
     ...cert,
     chain_id: MAINNET_CHAIN_ID,
-    genesis_hash: bytesToHex(defaultGenesisHash(MAINNET_CHAIN_ID)),
+    genesis_hash: bytesToHex(legacyDefaultGenesisHash(MAINNET_CHAIN_ID)),
   };
   assert.equal(finalityRejection(mainnetCert, MAINNET_CHAIN_ID, roster, 3), "genesis");
   assert.equal(
@@ -840,4 +842,128 @@ test("[SDK-005 + Codex SDK-01] validateKoalaTreasuryRecipient kem_alg validation
   assert.deepEqual(prov.build_flags, ["--storage", "slots"]);
   assert.equal(prov.target, "wasm32-wasip2");
   assert.match(prov.fortswap_commit, /^[0-9a-f]{40}$/);
+});
+
+test("[v0.9.2 SDK-001] RFC 6455 browser WS subprotocol auth uses unpadded base64url (no =/+/\\/) and round-trips UTF-8 keys", async () => {
+  const origWs = (globalThis as any).WebSocket;
+  const origWindow = (globalThis as any).window;
+  const seen: Array<{ url: string; protocols: unknown }> = [];
+  // RFC 6455 §4.1 HTTP token charset (RFC 7230 tchar): strictly forbids `=`, `/`, whitespace, etc.
+  const RFC6455_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+  (globalThis as any).WebSocket = class MockWs {
+    constructor(url: string, protocols?: unknown) {
+      seen.push({ url, protocols });
+    }
+    close() {}
+  };
+  try {
+    // Cover all length % 3 remainders (0, 1, 2) + bytes whose standard base64 contains `+`, `/`, and `=`, plus UTF-8!
+    const testKeys = [
+      "a", // len 1 -> standard b64 has `==`
+      "ab", // len 2 -> standard b64 has `=`
+      "abc", // len 3 -> no padding
+      "?>~?>~?>", // standard b64 contains `+` and `/`
+      "fs_live_test+key/with=chars_✓_🔐", // UTF-8 + special chars
+    ];
+    (globalThis as any).window = {}; // Simulate browser environment (default wsAuthMode === "subprotocol")
+    for (const key of testKeys) {
+      seen.length = 0;
+      const rpc = new FortitudeRpcClient("https://rpc.testnet-maranaia.fortitude.grexie.com", {
+        apiKey: key,
+      });
+      const unsub = rpc.subscribeBlocks(() => {}, { reconnect: false });
+      unsub();
+
+      assert.equal(seen.length, 1);
+      assert.equal(seen[0].url, "wss://rpc.testnet-maranaia.fortitude.grexie.com");
+      assert.ok(Array.isArray(seen[0].protocols), "browser default must pass subprotocol array");
+      const protos = seen[0].protocols as string[];
+      assert.equal(protos.length, 2);
+      assert.equal(protos[0], "fortitude-ws-v1");
+      assert.ok(protos[1].startsWith("fortitude-api-key."));
+      const encoded = protos[1].slice("fortitude-api-key.".length);
+      assert.ok(!encoded.includes("="), `subprotocol token must NOT contain '=' padding: ${encoded}`);
+      assert.ok(!encoded.includes("+"), `subprotocol token must use base64url '-' not '+': ${encoded}`);
+      assert.ok(!encoded.includes("/"), `subprotocol token must use base64url '_' not '/': ${encoded}`);
+      assert.match(protos[0], RFC6455_TOKEN_RE);
+      assert.match(protos[1], RFC6455_TOKEN_RE);
+      assert.match(encoded, /^[A-Za-z0-9_-]+$/);
+
+      // Verify exact lossless round-trip decode back to original UTF-8 API key
+      const b64 = encoded.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (encoded.length % 4)) % 4);
+      const decoded = Buffer.from(b64, "base64").toString("utf8");
+      assert.equal(decoded, key);
+    }
+  } finally {
+    (globalThis as any).WebSocket = origWs;
+    if (origWindow === undefined) {
+      delete (globalThis as any).window;
+    } else {
+      (globalThis as any).window = origWindow;
+    }
+  }
+});
+
+test("[v0.9.2 SDK-002] CI release template is SHA-pinned and build-contracts.sh has no stale fallback SHA", () => {
+  const releaseYml = fs.readFileSync(
+    path.resolve(process.cwd(), "ci/github-actions-release.yml"),
+    "utf8"
+  );
+  assert.doesNotMatch(releaseYml, /uses:\s+actions\/checkout@v\d+/);
+  assert.doesNotMatch(releaseYml, /uses:\s+actions\/setup-node@v\d+/);
+  assert.match(
+    releaseYml,
+    /actions\/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5/
+  );
+  assert.match(
+    releaseYml,
+    /actions\/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020/
+  );
+  const buildScript = fs.readFileSync(
+    path.resolve(process.cwd(), "scripts/build-contracts.sh"),
+    "utf8"
+  );
+  assert.ok(!buildScript.includes("7934b92365eb351489293529572f57c71fe01f19"));
+});
+
+test("[v0.9.2 SDK-003] defaultGenesisHash(4134) fails closed while MAINNET_GENESIS_HASH === null & encodeCustodySealedEnvelope binds optional chainId", async () => {
+  await initFortZk();
+  assert.equal(MAINNET_GENESIS_HASH, null);
+  assert.throws(
+    () => defaultGenesisHash(MAINNET_CHAIN_ID),
+    /MAINNET_GENESIS_HASH === null|not yet pinned/
+  );
+  // Maranaia 4314 and devnet 4080 continue to resolve deterministically.
+  assert.equal("0x" + bytesToHex(defaultGenesisHash(4314)), MARANAIA_GENESIS_HASH);
+  assert.deepEqual(defaultGenesisHash(4080), legacyDefaultGenesisHash(4080));
+
+  // encodeCustodySealedEnvelope with chainId produces V4 chain-bound note encryption.
+  const alice = WebAuthnPrfWallet.fromMasterSecret(fill32(0x9c), 0);
+  const forts3 = encodeShieldedAddressV3(alice.shieldedPaymentAddress);
+  const memo = new TextEncoder().encode("sdk003-chain-bound");
+  const bound = encodeCustodySealedEnvelope(forts3, 123_456n, memo, 4314);
+  assert.equal(bound.envelope.length, 1813);
+
+  const openedMatch = tryOpenShieldedNote(alice, bound.noteCommitment, bound.encrypted, {
+    chainId: 4314,
+  });
+  assert.ok(openedMatch, "V4 chain-bound custody envelope must decrypt with matching chainId 4314");
+  assert.equal(openedMatch.value, 123_456n);
+
+  const openedWrongChain = tryOpenShieldedNote(alice, bound.noteCommitment, bound.encrypted, {
+    chainId: 4134,
+  });
+  assert.equal(
+    openedWrongChain,
+    null,
+    "V4 chain-bound custody envelope MUST NOT decrypt under mismatched chainId 4134"
+  );
+
+  // Without chainId, legacy V3 custody envelope remains backwards-compatible.
+  const legacyEnv = encodeCustodySealedEnvelope(forts3, 654_321n, memo);
+  assert.equal(legacyEnv.envelope.length, 1813);
+  const openedLegacy = tryOpenShieldedNote(alice, legacyEnv.noteCommitment, legacyEnv.encrypted);
+  assert.ok(openedLegacy);
+  assert.equal(openedLegacy.value, 654_321n);
 });

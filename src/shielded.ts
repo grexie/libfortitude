@@ -1,5 +1,5 @@
 /**
- * Fortitude (FORT) v0.9.0 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
+ * Fortitude (FORT) v0.9.2 Client-Side Post-Quantum Privacy Engine (Browser + Node.js).
  *
  * Loads the compiled Rust `fort_zk.wasm` (Plonky3 KoalaBear `p = 2^31 - 2^24 + 1` + Poseidon2-16
  * FRI ZK-STARK leaf prover with HidingFriPcs + 124-bit Merkle salts, Protocol V17 `q = 54`
@@ -30,6 +30,7 @@ import {
   KEM_ALG_ML_KEM_768,
   LEGACY_TESTNET_4080_CHAIN_ID,
   MAINNET_CHAIN_ID,
+  MAINNET_GENESIS_HASH,
   MARANAIA_GENESIS_HASH,
   ML_KEM_1024_CT_BYTES,
   ML_KEM_1024_EK_BYTES,
@@ -1192,17 +1193,19 @@ export interface EncodedCustodySealedEnvelope {
  * Seals a fresh CSPRNG FIP-118 ML-KEM-1024 shielded FORT output note for `recipient` (`forts3:...`
  * or `ShieldedPaymentAddress`) and packs it into the exact 1,813-byte FIP-115 `custody.emitSealedOutput`
  * wire format (`stealth_pk_hash[32] || blinding[32] || kem_alg[1=0x02] || kem_ct[1568] || ephemeral_tag[4] || mac[32] || ct[144]`).
+ * Pass `chainId` to bind the note encryption via V4 chain-scoped AEAD (`SDK-003`).
  */
 export function encodeCustodySealedEnvelope(
   recipient: ShieldedPaymentAddress | ShieldedPaymentAddressWire | string,
   amount: bigint,
-  memo: Uint8Array = new Uint8Array()
+  memo: Uint8Array = new Uint8Array(),
+  chainId?: number
 ): EncodedCustodySealedEnvelope {
   if (amount <= 0n || amount > (1n << 128n) - 1n) {
     throw new RangeError("Custody sealed envelope amount must be in 1..=2^128-1");
   }
   const addr = typeof recipient === "string" ? decodeShieldedAddress(recipient) : recipient;
-  const { note, encrypted } = sealShieldedNote(addr, amount, NATIVE_FORT_ASSET_ID, memo);
+  const { note, encrypted } = sealShieldedNote(addr, amount, NATIVE_FORT_ASSET_ID, memo, chainId);
   const kemCt = Uint8Array.from(encrypted.kem_ciphertext);
   const epTag = Uint8Array.from(encrypted.ephemeral_tag);
   const mac = Uint8Array.from(encrypted.mac);
@@ -1530,7 +1533,9 @@ export function legacyDefaultGenesisHash(chainId: number): Uint8Array {
 }
 
 /**
- * Returns the canonical default 32-byte genesis hash for `chainId` (`LIVE-004`):
+ * Returns the canonical default 32-byte genesis hash for `chainId` (`LIVE-004`, `SDK-003`):
+ * - For Mainnet (`chainId === 4134`): throws fail-closed while `MAINNET_GENESIS_HASH === null`
+ *   (or returns `hexToBytes(MAINNET_GENESIS_HASH)` once pinned).
  * - For Maranaia Testnet (`chainId === 4314`): returns the pinned `MARANAIA_GENESIS_HASH`
  *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.8.10.json`,
  *   `0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad`).
@@ -1542,6 +1547,14 @@ export function legacyDefaultGenesisHash(chainId: number): Uint8Array {
  * explicitly as `genesisHash` / `expectedGenesisHash`.
  */
 export function defaultGenesisHash(chainId: number): Uint8Array {
+  if (chainId === MAINNET_CHAIN_ID) {
+    if (MAINNET_GENESIS_HASH === null) {
+      throw new Error(
+        "Mainnet (chainId 4134) genesis hash is not yet pinned (MAINNET_GENESIS_HASH === null); pass an explicit genesisHash or use legacyDefaultGenesisHash(4134) for local devnets (SDK-003)"
+      );
+    }
+    return hexToBytes(MAINNET_GENESIS_HASH);
+  }
   if (chainId === FINAL_TESTNET_CHAIN_ID) {
     return hexToBytes(MARANAIA_GENESIS_HASH);
   }
