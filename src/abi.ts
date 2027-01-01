@@ -23,6 +23,7 @@ import {
   decodeU32Le,
   decodeU64Le,
   decodeU8,
+  encodeFortAddress,
   hexToBytes,
   i128le,
   i16le,
@@ -38,6 +39,7 @@ import {
   u64le,
   u8le,
 } from "./crypto.js";
+import { encodeTag40Base36, parseTag40Input, parseTag40Unchecked } from "./tag40.js";
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -208,10 +210,11 @@ function splitTopLevelParams(rawParams: string): string[] {
 
 /**
  * Canonicalizes a Forlica / Solidity ABI type name into its exact `FIP-4` selector type string
- * matching `forc/src/ast.rs::Type::canonical_fip4()` (`SDK-011`, `Grok SDK-001`):
+ * matching `forc/src/ast.rs::Type::canonical_fip4()` (`v0.9.4`, `SDK-011`, `Grok SDK-001`):
  *   - `uint8..uint64` -> `u8..u64`, `uint` / `u256` -> `uint256`, `u128` -> `uint128`
  *   - `int8..int64` -> `i8..i64`, `int` / `i256` -> `int256`, `i128` -> `int128`
- *   - `address` -> `tag32`
+ *   - `address` -> `address` (32B contract/account address), `tag40` -> `tag40` (40B checksummed caller tag),
+ *     `bytes40` -> `bytes40` (40B unverified pass-through), `tag32` -> `tag32` (legacy pre-v0.9.4)
  *   - Tuples `(T1,T2,...)`, nested tuples, and arrays `(T1,T2)[]` / `T[N]` are canonicalized recursively.
  */
 export function canonicalizeFip4Type(raw: string): string {
@@ -286,6 +289,11 @@ export function canonicalizeFip4Type(raw: string): string {
     case "i256":
       return "int256";
     case "address":
+      return "address";
+    case "tag40":
+      return "tag40";
+    case "bytes40":
+      return "bytes40";
     case "tag32":
       return "tag32";
     default:
@@ -345,18 +353,57 @@ function coerceBigIntArg(value: unknown, typeName: string): bigint {
   throw new TypeError(`Invalid ${typeName} argument: ${String(value)}`);
 }
 
-function coerceFixedBytesArg(value: unknown, width: number, typeName: string): Uint8Array {
+function coerceFixedBytesArg(
+  value: unknown,
+  width: number,
+  typeName: string,
+  opts?: { chainId?: bigint | number; contractAddress?: string | Uint8Array }
+): Uint8Array {
+  if (typeName === "tag40") {
+    const hasChain = opts?.chainId !== undefined;
+    const hasContract = opts?.contractAddress !== undefined;
+    if (hasChain !== hasContract) {
+      throw new Error("Both chainId and contractAddress must be provided together to verify tag40 arguments");
+    }
+    if (hasChain && hasContract) {
+      return parseTag40Input(value as Uint8Array | string, opts!.chainId!, opts!.contractAddress!);
+    }
+    return parseTag40Unchecked(value as Uint8Array | string);
+  }
+  if (typeName === "bytes40") {
+    if (typeof value === "string" && value.trim().toLowerCase().startsWith("fort1")) {
+      throw new Error(
+        "bytes40 rejects 32-byte fort1... addresses; pass a 40-byte tag40 (ft1... Base36, 80-char hex, or Uint8Array(40))"
+      );
+    }
+    return parseTag40Unchecked(value as Uint8Array | string);
+  }
   if (value instanceof Uint8Array) {
     if (value.length !== width) throw new Error(`${typeName} must be exactly ${width} bytes (got ${value.length})`);
     return value;
   }
   if (typeof value === "string") {
     const s = value.trim();
-    if (typeName === "address" && s.toLowerCase().startsWith("fort1")) {
-      return decodeFortAddress(s);
+    const lower = s.toLowerCase();
+    if (typeName === "address") {
+      if (lower.startsWith("ft1")) {
+        throw new Error(
+          "address rejects 40-byte ft1... tag40 strings; pass a 32-byte fort1... Bech32m address, 64-char hex, or Uint8Array(32)"
+        );
+      }
+      if (lower.startsWith("fort1")) {
+        return decodeFortAddress(s);
+      }
     }
-    if (typeName === "tag32" && s.toLowerCase().startsWith("fort1")) {
-      throw new Error("tag32 rejects raw fort1... addresses; pass a 32-byte contract-scoped caller tag derived via wallet.deriveContractTag(contractAddress)");
+    if (typeName === "tag32") {
+      if (lower.startsWith("fort1")) {
+        throw new Error(
+          "tag32 rejects raw fort1... addresses; pass a 32-byte contract-scoped caller tag derived via wallet.deriveContractTag(contractAddress)"
+        );
+      }
+      if (lower.startsWith("ft1")) {
+        throw new Error("tag32 expects a legacy 32-byte raw tag, got 40-byte ft1... tag40");
+      }
     }
     const b = hexToBytes(s);
     if (b.length !== width) throw new Error(`${typeName} must be exactly ${width} bytes (got ${b.length})`);
@@ -370,11 +417,18 @@ function coerceFixedBytesArg(value: unknown, width: number, typeName: string): U
   throw new TypeError(`Invalid ${typeName} argument`);
 }
 
+export interface EncodeAbiParamOptions {
+  isZkProof?: boolean;
+  /** Optional chain ID + contract address to strictly verify `tag40` (and `tag40[]`) checksums while encoding. */
+  chainId?: bigint | number;
+  contractAddress?: string | Uint8Array;
+}
+
 /** Encodes a single FIP-4 ABI parameter value according to its canonical Forlica/FIP-4 type. */
 export function encodeAbiParam(
   rawType: string,
   value: unknown,
-  opts?: { isZkProof?: boolean }
+  opts?: EncodeAbiParamOptions
 ): Uint8Array {
   const t = normalizeAbiType(rawType);
   if (t.endsWith("[]")) {
@@ -384,7 +438,11 @@ export function encodeAbiParam(
     }
     if (!Array.isArray(value)) throw new TypeError(`Expected array for ${rawType}`);
     if (value.length > 0xffff) throw new RangeError(`FIP-4 array exceeds u16 length (${value.length})`);
-    return concatBytes(u16le(value.length), ...value.map((el) => encodeAbiParam(inner, el)));
+    const elemOpts =
+      opts?.chainId !== undefined || opts?.contractAddress !== undefined
+        ? { chainId: opts.chainId, contractAddress: opts.contractAddress }
+        : undefined;
+    return concatBytes(u16le(value.length), ...value.map((el) => encodeAbiParam(inner, el, elemOpts)));
   }
   switch (t) {
     case "bool":
@@ -415,6 +473,9 @@ export function encodeAbiParam(
       return u256le(coerceBigIntArg(value, t));
     case "int256":
       return i256le(coerceBigIntArg(value, t));
+    case "tag40":
+    case "bytes40":
+      return coerceFixedBytesArg(value, 40, t, opts);
     case "tag32":
     case "address":
       return coerceFixedBytesArg(value, 32, t);
@@ -496,8 +557,13 @@ export function decodeAbiParam(
       return { value: decodeU256Le(need(32)), nextOffset: offset + 32 };
     case "int256":
       return { value: decodeI256Le(need(32)), nextOffset: offset + 32 };
-    case "tag32":
+    case "tag40":
+      return { value: encodeTag40Base36(need(40)), nextOffset: offset + 40 };
+    case "bytes40":
+      return { value: "0x" + bytesToHex(need(40)), nextOffset: offset + 40 };
     case "address":
+      return { value: encodeFortAddress(need(32)), nextOffset: offset + 32 };
+    case "tag32":
       return { value: "0x" + bytesToHex(need(32)), nextOffset: offset + 32 };
     case "string":
       return decodeFip4String(bytes, offset);
@@ -637,11 +703,14 @@ function resolveAbiEntry(
 export interface EncodeCallOptions {
   /** Explicitly opt into FIP-114 Level 2 4-byte `u32 LE` framing for a trailing `bytes` proof parameter. */
   isShielded?: boolean;
+  /** Optional chain ID + contract address to strictly verify `tag40` (and `tag40[]`) checksums while encoding. */
+  chainId?: bigint | number;
+  contractAddress?: string | Uint8Array;
 }
 
 /**
  * Generic FIP-4 calldata encoder for any `forc` JSON ABI (`Grok SDK-001`, `SDK-011`).
- * - Canonicalizes parameter types per FIP-4 (`uint64 -> u64`, `address -> tag32`, etc.).
+ * - Canonicalizes parameter types per FIP-4 (`uint64 -> u64`, `address -> address`, `tag40 -> tag40`, `bytes40 -> bytes40`, etc.).
  * - Always recomputes the 4-byte SHA3-256 selector from the canonical signature and THROWS
  *   if an ABI-supplied `selector` or `signature` disagrees (prevents ABI selector spoofing!).
  * - Applies 4-byte `u32 LE` framing to trailing `bytes` proof parameters ONLY on verified
@@ -722,7 +791,11 @@ export function encodeCall(
       idx === inputs.length - 1 &&
       normalizeAbiType(param.type) === "bytes" &&
       isShielded;
-    return encodeAbiParam(param.type, args[idx], { isZkProof: isTrailingZkProof });
+    return encodeAbiParam(param.type, args[idx], {
+      isZkProof: isTrailingZkProof,
+      chainId: opts?.chainId,
+      contractAddress: opts?.contractAddress,
+    });
   });
   return concatBytes(selector, ...encodedArgs);
 }

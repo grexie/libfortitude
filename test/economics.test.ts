@@ -54,13 +54,13 @@ test("FIP-101 private inventory has a single source and never refills", () => {
     source: "grexie_treasury" as const,
     genesisMs: 1n,
     blockMs: 1n,
-    released: 1_000_000n * unit,
+    released: 850_000n * unit,
     otherCommitted: 0n,
     soldOrReserved: 0n,
     requested: cap,
   };
   assert.equal(grexieSaleRemainingAfter(first), 0n);
-  assert.equal(first.released - cap, 600000n * unit);
+  assert.equal(first.released - cap, 450000n * unit);
   for (const patch of [
     { chainId: 4080 },
     { chainId: 4314 },
@@ -69,7 +69,7 @@ test("FIP-101 private inventory has a single source and never refills", () => {
     { blockMs: 0n },
     { soldOrReserved: 1n },
     { soldOrReserved: -1n },
-    { otherCommitted: 600000n * unit + 1n },
+    { otherCommitted: 450000n * unit + 1n },
     { requested: cap + 1n },
     { requested: -1n },
     { released: undefined },
@@ -82,7 +82,7 @@ test("FIP-101 private inventory has a single source and never refills", () => {
       ...first,
       blockMs: 1n + VESTING_TERM_MS,
       released: 10n * first.released,
-      otherCommitted: 700000n * unit,
+      otherCommitted: 550000n * unit,
       requested: 0n,
     }),
     300000n * unit

@@ -45,6 +45,7 @@ import {
   deriveFrcStealthOwner,
   derivePublicCallerTag,
   deriveShieldedDisplayId,
+  deriveTag40,
   encodeAbiParam,
   encodeCall,
   encodeCustodySealedEnvelope,
@@ -1112,14 +1113,17 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
   assert.deepEqual(dec.stealthPkHash, enc.note.stealth_pk_hash);
   assert.equal("spendPk" in dec, false);
 
-  // 3. canonicalizeFip4Type matches forc including nested tuples & arrays of tuples (Pass 1 Blocker 2)
+  // 3. canonicalizeFip4Type matches forc v0.9.4 including tag40, bytes40, address, nested tuples & arrays of tuples (Pass 1 Blocker 2)
   assert.equal(canonicalizeFip4Type("uint64"), "u64");
-  assert.equal(canonicalizeFip4Type("address"), "tag32");
+  assert.equal(canonicalizeFip4Type("address"), "address");
+  assert.equal(canonicalizeFip4Type("tag40"), "tag40");
+  assert.equal(canonicalizeFip4Type("bytes40"), "bytes40");
+  assert.equal(canonicalizeFip4Type("tag32"), "tag32");
   assert.equal(canonicalizeFip4Type("uint256"), "uint256");
   assert.equal(canonicalizeFip4Type("u128"), "uint128");
   assert.equal(canonicalizeFip4Type("uint32[]"), "u32[]");
-  assert.equal(canonicalizeFip4Type("(uint64,address)"), "(u64,tag32)");
-  assert.equal(canonicalizeFip4Type("(uint8,(uint64,address)[])"), "(u8,(u64,tag32)[])");
+  assert.equal(canonicalizeFip4Type("(uint64,address)"), "(u64,address)");
+  assert.equal(canonicalizeFip4Type("(uint8,(uint64,tag40)[])"), "(u8,(u64,tag40)[])");
   assert.equal(canonicalizeFip4Type("(uint32,int64)[2]"), "(u32,i64)[2]");
   assert.throws(() => canonicalizeFip4Type("(uint8,(uint64)"), /Unbalanced parentheses/);
   assert.throws(() => canonicalizeFip4Type("(uint8),(uint8)"), /Malformed/);
@@ -1193,8 +1197,8 @@ test("[SDK-011 + Grok SDK-001] quoteResourceFee(4134), stealthPkHash, ABI select
       { function_name: "plainFn" },
     ],
   };
-  // Canonicalized lookup: `transfer(address,uint256)` resolves `transfer(tag32,uint256)`
-  const aliasCd = encodeCall(overloadedAbi, "transfer(address,uint256)", [fill32(0x11), 5n]);
+  // Canonicalized lookup: `transfer(tag32,u256)` resolves `transfer(tag32,uint256)`
+  const aliasCd = encodeCall(overloadedAbi, "transfer(tag32,u256)", [fill32(0x11), 5n]);
   assert.deepEqual(aliasCd.slice(0, 4), fip4Selector("transfer(tag32,uint256)"));
 
   const payload3 = new Uint8Array([1, 2, 3]);
@@ -1473,7 +1477,7 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
     (acc, r) => acc + BigInt(FIP101_GENESIS_POOLS[r].allocationFort) * unit,
     0n
   );
-  assert.equal(totalCap, 40_000_000n * unit);
+  assert.equal(totalCap, 38_500_000n * unit);
 
   const genesis = 1_800_000_000_000n;
   // Ecosystem Grants at 10 years MUST vest 8.25M (1.5M + 50% of 13.5M), NOT 15M!
@@ -1507,10 +1511,10 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
     7_000_000n * unit
   );
 
-  // Grexie Treasury stays 10M over 10y
+  // Grexie Development Treasury vests 8.5M over 10y (+ 500K Advisory + 1M Investor pools = 10M Grexie)
   assert.equal(
     treasuryVesting("grexie_treasury", genesis, genesis + VESTING_TERM_MS_10Y).vested,
-    10_000_000n * unit
+    8_500_000n * unit
   );
 
   // Deterministic contract addresses match Rust fort-state/src/treasury.rs byte-for-byte
@@ -1641,21 +1645,21 @@ test("[PRIVACY-007] CSPRNG randomBit permutes BOTH output slots [out0, out1] and
   }
 });
 
-test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x52061165/0xa98ac47e), FRC2634Revocable, and FRC4634 minAssetsOut", async () => {
+test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x3d5937a6/0xc6d5e2bd), FRC2634Revocable, and FRC4634 minAssetsOut", async () => {
   await initFortZk();
 
-  // FRC-001 + PRIVACY-002 interface ID & selector parity
-  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x52061165");
+  // FRC-001 + PRIVACY-002 interface ID & selector parity (v0.9.4 address spender)
+  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x3d5937a6");
   assert.equal(
     fip4SelectorHex(
-      "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
+      "consumeScopedPermitAndCall(bytes32,address,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
     ),
-    "0xa98ac47e"
+    "0xc6d5e2bd"
   );
   assert.equal(FRC2634_SCOPED_PERMIT_CIRCUITS.length, 1);
 
   const circuit = getStandardFrcCircuit("FRC2634ScopedPermit", "consumeScopedPermitAndCall");
-  assert.equal(circuit.selector, "0xa98ac47e");
+  assert.equal(circuit.selector, "0xc6d5e2bd");
   assert.equal(
     circuit.verifier_id_hex,
     "df8b8b20cd59446f06ddcae64b9bac1f2b1ff9162fff806e93aab2b2b63c03c0"
@@ -1680,7 +1684,7 @@ test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x52061165/0xa98ac47e)
     callbackData,
     zkBlindingSeedHex: "33".repeat(32),
   });
-  assert.equal("0x" + bytesToHex(proved.calldata.slice(0, 4)), "0xa98ac47e");
+  assert.equal("0x" + bytesToHex(proved.calldata.slice(0, 4)), "0xc6d5e2bd");
   assert.deepEqual(
     proved.domainSep,
     computeFrc2634ScopedDomainSeparator(tokenAddr, 4314, genesis)
@@ -1791,28 +1795,32 @@ test("[FRC-001 + FRC-007 + FRC-010] IFRC2634ScopedPermit (0x52061165/0xa98ac47e)
 test("[FRC-003 + FRC-004] FRC-20 rejects fort1... by default and supports IFRC20Push.transferAndCall", () => {
   const userAddr = encodeFortAddress(fill32(0xe1));
   const tokenAddr = encodeFortAddress(fill32(0xe2));
-  const tag32 = fill32(0xe3);
+  const receiverContractAddr = encodeFortAddress(fill32(0xe4));
+  const rawTag32 = fill32(0xe3);
+  const tag40 = deriveTag40(rawTag32, 4314, tokenAddr);
 
   // Default calls MUST reject fort1... to prevent permanent burn on shielded-only chains
   assert.throws(() => resolveFrc20RecipientTag(userAddr, tokenAddr), /rejects fort1/);
   assert.throws(() => encodeFrc20TransferToAddress(userAddr, tokenAddr, 100n), /rejects fort1/);
 
-  // Explicit legacy pre-V5 opt-in works
+  // Explicit legacy pre-V5 opt-in works (wrapped into 40-byte tag40 bound to tokenAddr)
   const legacyTag = resolveFrc20RecipientTag(userAddr, tokenAddr, { allowLegacyPublicAccount: true });
-  assert.deepEqual(legacyTag, derivePublicCallerTag(userAddr, tokenAddr));
+  assert.deepEqual(legacyTag, deriveTag40(derivePublicCallerTag(userAddr, tokenAddr), 4314, tokenAddr));
   const legacyCd = encodeFrc20TransferToAddress(userAddr, tokenAddr, 100n, {
     allowLegacyPublicAccount: true,
   });
-  assert.deepEqual(legacyCd.slice(4, 36), legacyTag);
+  assert.deepEqual(legacyCd.slice(4, 44), legacyTag);
+  assert.deepEqual(legacyCd.slice(4, 36), derivePublicCallerTag(userAddr, tokenAddr));
 
-  // Raw tag32 succeeds directly
-  assert.deepEqual(resolveFrc20RecipientTag(tag32, tokenAddr), tag32);
+  // Canonical tag40 succeeds directly (and with strict chainId verification)
+  assert.deepEqual(resolveFrc20RecipientTag(tag40, tokenAddr), tag40);
+  assert.deepEqual(resolveFrc20RecipientTag(tag40, tokenAddr, { chainId: 4314 }), tag40);
 
-  // IFRC20Push.transferAndCall
-  assert.equal("0x" + bytesToHex(FRC20_PUSH_INTERFACE_ID), "0xfd46568b");
+  // IFRC20Push.transferAndCall(address,uint256,bytes) (0x5c766278)
+  assert.equal("0x" + bytesToHex(FRC20_PUSH_INTERFACE_ID), "0x5c766278");
   assert.equal("0x" + bytesToHex(FRC20_RECEIVER_MAGIC), "0x150b7a02");
-  const pushCd = encodeFrc20TransferAndCall(tag32, 42n, new Uint8Array([0xaa, 0xbb]));
-  assert.deepEqual(pushCd.slice(0, 4), fip4Selector("transferAndCall(tag32,uint256,bytes)"));
+  const pushCd = encodeFrc20TransferAndCall(receiverContractAddr, 42n, new Uint8Array([0xaa, 0xbb]));
+  assert.deepEqual(pushCd.slice(0, 4), fip4Selector("transferAndCall(address,uint256,bytes)"));
   assert.equal(pushCd.length, 4 + 32 + 32 + 2 + 2);
 });
 

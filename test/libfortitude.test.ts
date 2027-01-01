@@ -119,6 +119,7 @@ import {
   decodeShieldedAddress,
   decodeU256Le,
   DEFAULT_CHAIN_ID,
+  deriveTag40,
   encodeFrc20Init,
   encodeFrc20Transfer,
   encodeFrc20TransferToAddress,
@@ -142,6 +143,7 @@ import {
   i256le,
   initFortZk,
   parseTag32,
+  parseTag40,
   parseUnits,
   resolveFrc20RecipientTag,
   sealShieldedNote,
@@ -244,7 +246,7 @@ test("WebAuthnPrfWallet v1 derivation, v3 sender-bound tx IDs, 18-decimal BigInt
   assert.throws(() => getWalletShieldedContractTag(w2, wAcct1.address), /zeroized/);
 });
 
-test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 address vs tag32 separation", () => {
+test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 address vs tag40/tag32 separation", () => {
   const maxU256 = (1n << 256n) - 1n;
   assert.equal(decodeU256Le(u256le(maxU256)), maxU256);
   const negI256 = -(1n << 200n) - 12345n;
@@ -255,34 +257,38 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
   assert.equal(fip4SelectorHex("symbol()"), "0x231782d8");
   assert.equal(fip4SelectorHex("decimals()"), "0x5d1fb5f9");
   assert.equal(fip4SelectorHex("iconUrl()"), "0x2ad397d8");
-  assert.equal(fip4SelectorHex("transfer(tag32,uint256)"), "0x3b1f033a");
-  assert.equal(fip4SelectorHex("approve(tag32,uint256)"), "0x6572bdbb");
-  assert.equal(fip4SelectorHex("transferFrom(tag32,tag32,uint256)"), "0xbfaf925b");
-  assert.equal(fip4SelectorHex("faucetDrip(tag32)"), "0x786bbb90");
+  assert.equal(fip4SelectorHex("balanceOf(tag40)"), "0x900a5b6b");
+  assert.equal(fip4SelectorHex("transfer(tag40,uint256)"), "0x0983a48d");
+  assert.equal(fip4SelectorHex("approve(tag40,uint256)"), "0x3ae532dd");
+  assert.equal(fip4SelectorHex("allowance(tag40,tag40)"), "0xc6a48dc1");
+  assert.equal(fip4SelectorHex("transferFrom(tag40,tag40,uint256)"), "0x62bc3bd8");
+  assert.equal(fip4SelectorHex("faucetDrip(tag40)"), "0xa731138a");
   assert.equal("0x" + bytesToHex(FRC165_INTERFACE_ID), "0x80ada41b");
-  assert.equal("0x" + bytesToHex(FRC20_INTERFACE_ID), "0xb03c3088");
+  assert.equal("0x" + bytesToHex(FRC20_INTERFACE_ID), "0x4b0d7034");
 
-  const tag = new Uint8Array(32).fill(0xab);
+  const rawTag = new Uint8Array(32).fill(0xab);
   const sup = encodeSupportsInterface(FRC20_INTERFACE_ID);
-  assert.equal(bytesToHex(sup), "80ada41bb03c3088");
+  assert.equal(bytesToHex(sup), "80ada41b4b0d7034");
 
-  // [P1-09] + [FRC-003] parseTag32 AND default resolveFrc20RecipientTag/encodeFrc20TransferToAddress
+  // [P1-09] + [FRC-003] parseTag32, parseTag40 AND default resolveFrc20RecipientTag/encodeFrc20TransferToAddress
   // MUST reject raw fort1... addresses unless legacy pre-V5 opt-in is explicitly supplied!
   const mockWallet = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x11), 0);
   const contractAddr = WebAuthnPrfWallet.fromMasterSecret(new Uint8Array(32).fill(0x22), 0).address;
+  const tag40 = deriveTag40(rawTag, DEFAULT_CHAIN_ID, contractAddr);
   assert.throws(() => parseTag32(mockWallet.address), /parseTag32 rejects raw fort1/);
+  assert.throws(() => parseTag40(mockWallet.address), /tag40 rejects raw fort1/);
   assert.throws(() => resolveFrc20RecipientTag(mockWallet.address, contractAddr), /rejects fort1/);
   assert.throws(() => encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n), /rejects fort1/);
   const scopedTag = resolveFrc20RecipientTag(mockWallet.address, contractAddr, {
     allowLegacyPublicAccount: true,
   });
-  assert.equal(scopedTag.length, 32);
-  assert.notEqual(bytesToHex(scopedTag), bytesToHex(mockWallet.identity.addressBytes));
+  assert.equal(scopedTag.length, 40);
+  assert.notEqual(bytesToHex(scopedTag.slice(0, 32)), bytesToHex(mockWallet.identity.addressBytes));
   const addrXfer = encodeFrc20TransferToAddress(mockWallet.address, contractAddr, 500n, {
     allowLegacyPublicAccount: true,
   });
-  assert.equal(addrXfer.length, 68);
-  assert.equal(bytesToHex(addrXfer.slice(4, 36)), bytesToHex(scopedTag));
+  assert.equal(addrXfer.length, 76);
+  assert.equal(bytesToHex(addrXfer.slice(4, 44)), bytesToHex(scopedTag));
 
   const init = encodeFrc20Init({
     name: "Fortitude Test Token",
@@ -290,23 +296,24 @@ test("uint256 / int256 LE codecs, FIP-4 selectors, FRC-165, and strict P1/09 add
     decimals: 18,
     iconUrl: "https://fortitude.grexie.com/tokens/tfrc20.svg",
     initialSupply: 1_000_000n * 10n ** 18n,
-    initialHolder: tag,
+    initialHolder: tag40,
   });
   assert.equal(bytesToHex(init.slice(0, 4)), "00000000");
 
-  const drip = encodeTestnetFaucetDrip(tag);
-  assert.equal(drip.length, 36);
-  assert.equal(bytesToHex(drip.slice(0, 4)), "786bbb90");
+  const drip = encodeTestnetFaucetDrip(tag40);
+  assert.equal(drip.length, 44);
+  assert.equal(bytesToHex(drip.slice(0, 4)), "a731138a");
 
-  const xfer = encodeFrc20Transfer(tag, 1_000n);
-  assert.equal(xfer.length, 68);
-  assert.equal(bytesToHex(xfer.slice(0, 4)), "3b1f033a");
-  assert.equal(xfer[36], 0xe8);
-  assert.equal(xfer[37], 0x03);
+  const xfer = encodeFrc20Transfer(tag40, 1_000n);
+  assert.equal(xfer.length, 76);
+  assert.equal(bytesToHex(xfer.slice(0, 4)), "0983a48d");
+  assert.equal(xfer[44], 0xe8);
+  assert.equal(xfer[45], 0x03);
 
-  const keyHex = frc20BalanceStorageKeyHex(bytesToHex(tag));
+  const keyHex = frc20BalanceStorageKeyHex(bytesToHex(rawTag));
   assert.ok(keyHex.startsWith("623a"));
   assert.equal(keyHex.length, 68);
+  assert.equal(frc20BalanceStorageKeyHex(tag40), keyHex);
 });
 
 test("fort_zk.wasm client-side ML-KEM-1024 note sealing/opening, forts3: address & Poseidon2 caller_tag", async () => {
@@ -2279,7 +2286,7 @@ test("v0.5.3 FIP-114 Level 2 Wasm prover/verifier and private FRC interface pari
   assert.equal("0x" + bytesToHex(FRC3455_INTERFACE_ID), "0x3460c4e6");
   assert.equal("0x" + bytesToHex(FRC2634_INTERFACE_ID), "0xccd20671");
   assert.equal("0x" + bytesToHex(FRC2634_REVOCABLE_INTERFACE_ID), "0x32342f83");
-  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x52061165");
+  assert.equal("0x" + bytesToHex(FRC2634_SCOPED_PERMIT_INTERFACE_ID), "0x3d5937a6");
   assert.equal("0x" + bytesToHex(FRC4634_INTERFACE_ID), "0xe948e7cd");
 
   await initFortZk();

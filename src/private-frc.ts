@@ -145,15 +145,15 @@ export const FRC2634_REVOCABLE_SIGNATURES = [
 ] as const;
 
 /**
- * Canonical `IFRC2634ScopedPermit` extension signatures (`FRC-001`, `PRIVACY-002`):
- * `consumeScopedPermitAndCall` takes `(bytes32 tokenOwnerTag, tag32 spender, ...)` (selector `0xa98ac47e`),
+ * Canonical `IFRC2634ScopedPermit` extension signatures (`v0.9.4`, `FRC-001`, `PRIVACY-002`):
+ * `consumeScopedPermitAndCall` takes `(bytes32 tokenOwnerTag, address spender, ...)` (selector `0xc6d5e2bd`),
  * matching `IFRC2634ScopedPermit.for`, `ScopedPermitFRC20.for`, and `WFORT.for`.
  */
 export const FRC2634_SCOPED_PERMIT_SIGNATURES = [
   "domainSeparator()",
   "genesisHash()",
   "isPermitNullified(bytes32)",
-  "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)",
+  "consumeScopedPermitAndCall(bytes32,address,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)",
 ] as const;
 
 export const FRC4634_SIGNATURES = [
@@ -188,7 +188,7 @@ export const FRC3455_INTERFACE_ID = frc165InterfaceId(FRC3455_SIGNATURES);
 export const FRC2634_INTERFACE_ID = frc165InterfaceId(FRC2634_SIGNATURES);
 /** Canonical FRC-165 interface ID for `IFRC2634Revocable` (`Adv FRC-010`). */
 export const FRC2634_REVOCABLE_INTERFACE_ID = frc165InterfaceId(FRC2634_REVOCABLE_SIGNATURES);
-/** Canonical FRC-165 interface ID for `IFRC2634ScopedPermit` (`0x52061165`, `FRC-001`, `PRIVACY-002`). */
+/** Canonical FRC-165 interface ID for `IFRC2634ScopedPermit` (`0x3d5937a6`, `v0.9.4`, `FRC-001`, `PRIVACY-002`). */
 export const FRC2634_SCOPED_PERMIT_INTERFACE_ID = frc165InterfaceId(FRC2634_SCOPED_PERMIT_SIGNATURES);
 export const FRC4634_INTERFACE_ID = frc165InterfaceId(FRC4634_SIGNATURES);
 
@@ -1386,7 +1386,7 @@ export function encodeFrc2634ShieldedRevokePermit(params: {
 }
 
 /**
- * Encodes `IFRC2634ScopedPermit.consumeScopedPermitAndCall(bytes32,tag32,...)` (`0xa98ac47e`, `FRC-001`, `PRIVACY-002`).
+ * Encodes `IFRC2634ScopedPermit.consumeScopedPermitAndCall(bytes32,address,...)` (`0xc6d5e2bd`, `v0.9.4`, `FRC-001`, `PRIVACY-002`).
  */
 export function encodeFrc2634ConsumeScopedPermitAndCall(params: {
   tokenOwnerTag: Uint8Array | string;
@@ -1411,7 +1411,7 @@ export function encodeFrc2634ConsumeScopedPermitAndCall(params: {
   }
   return concatBytes(
     fip4Selector(
-      "consumeScopedPermitAndCall(bytes32,tag32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
+      "consumeScopedPermitAndCall(bytes32,address,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,bytes32,uint128,uint128,u64,bytes,bytes)"
     ),
     parseCanonicalDigest(params.tokenOwnerTag, "tokenOwnerTag"),
     parseAddressOrBytes32(params.spender, "spender"),

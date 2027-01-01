@@ -73,8 +73,8 @@
         "slots"
       ],
       "circuits": "src/circuits/FRC2634ScopedPermit.circuits.json",
-      "circuits_sha256": "bef02a7914794a5365e0c9071ec409806d1f5571efbefd17b916b1702d633cc5",
-      "circuits_bytes": 6611
+      "circuits_sha256": "d3513d20ebda7d6be9ed973bf2cbbcbfdf67bd148fb16d73bbde90dac1f892df",
+      "circuits_bytes": 6613
     }
   }
 }

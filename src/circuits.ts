@@ -31,7 +31,7 @@ export const FRC3455_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
 export const FRC2634_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
   frc2634Json as unknown as readonly CompiledForlicaCircuitJson[];
 
-/** Bundled `IFRC2634ScopedPermit` (`consumeScopedPermitAndCall`, `0xa98ac47e`) circuit manifest (`FRC-001`, `PRIVACY-002`). */
+/** Bundled `IFRC2634ScopedPermit` (`consumeScopedPermitAndCall`, `0xc6d5e2bd`) circuit manifest (`FRC-001`, `PRIVACY-002`). */
 export const FRC2634_SCOPED_PERMIT_CIRCUITS: readonly CompiledForlicaCircuitJson[] =
   frc2634ScopedPermitJson as unknown as readonly CompiledForlicaCircuitJson[];
 

@@ -38,6 +38,7 @@ import {
   Frc20Metadata,
   frc20MetaStorageKeyHex,
 } from "./frc20.js";
+import { deriveTag40, parseTag40Input, parseTag40Unchecked, TAG40_BYTE_LEN } from "./tag40.js";
 import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet-maranaia.fortitude.grexie.com";
@@ -1373,6 +1374,8 @@ export interface TxReceipt {
 
 export type FaucetTarget =
   | { asset: "FRC20" | "TFRC20" | "FIR1" | "TFIR1"; owner_tag_hex: string }
+  | { asset: "FRC20" | "TFRC20" | "FIR1" | "TFIR1"; owner_tag40: string }
+  | { asset: "FRC20" | "TFRC20" | "FIR1" | "TFIR1"; tag40: string }
   | { asset: "FORT" | "FORT_SHIELDED"; address: string }
   | { asset: "FORT" | "FORT_SHIELDED"; shielded_address: ShieldedPaymentAddress };
 
@@ -1888,15 +1891,69 @@ export class FortitudeRpcClient {
   }
 
   /**
-   * Reads a holder's FRC-20 balance via deterministic read-only `balanceOf(tag32)` call first
+   * Reads a holder's FRC-20 balance via deterministic read-only `balanceOf(tag40)` call first
    * (guaranteed identical across Forlica & Rust contracts — `[P1-07]`), falling back to canonical
-   * `b:<tag32>` storage lookup if `/call` fails without a backoff signal. Throws explicitly if both paths fail or
+   * `b:<raw_tag32>` storage lookup if `/call` fails without a backoff signal. Throws explicitly if both paths fail or
    * return an unrecognized byte width so unavailable/unsupported contracts are never masked as `0n`.
+   *
+   * Accepts a 40-byte `tag40` (`ft1...` Base36, 80-char hex, or `Uint8Array(40)`) directly, or a raw
+   * 32-byte contract-scoped caller tag (auto-wrapped via `deriveTag40(raw, chainId ?? DEFAULT_CHAIN_ID, contractAddress)`).
+   * When `chainId` is provided alongside a `tag40`, verifies its checksum before querying.
    */
-  async getFrc20Balance(contractAddress: string, ownerTag: Uint8Array | string): Promise<bigint> {
+  async getFrc20Balance(
+    contractAddress: string,
+    ownerTag: Uint8Array | string,
+    chainId?: bigint | number
+  ): Promise<bigint> {
+    let ownerTag40: Uint8Array;
+    if (ownerTag instanceof Uint8Array) {
+      if (ownerTag.length === TAG40_BYTE_LEN) {
+        ownerTag40 =
+          chainId !== undefined
+            ? parseTag40Input(ownerTag, chainId, contractAddress)
+            : parseTag40Unchecked(ownerTag);
+      } else if (ownerTag.length === 32) {
+        ownerTag40 = deriveTag40(ownerTag, chainId ?? DEFAULT_CHAIN_ID, contractAddress);
+      } else {
+        throw new Error(
+          `getFrc20Balance ownerTag must be 40 bytes (tag40) or 32 bytes (raw tag), got ${ownerTag.length}`
+        );
+      }
+    } else if (typeof ownerTag === "string") {
+      const trimmed = ownerTag.trim();
+      const lower = trimmed.toLowerCase();
+      if (lower.startsWith("fort1")) {
+        throw new Error(
+          "getFrc20Balance rejects raw fort1... addresses; pass a contract-scoped tag40 (ft1...) or 32-byte raw tag"
+        );
+      }
+      if (trimmed.startsWith("ft1") || trimmed.startsWith("FT1")) {
+        ownerTag40 =
+          chainId !== undefined
+            ? parseTag40Input(trimmed, chainId, contractAddress)
+            : parseTag40Unchecked(trimmed);
+      } else {
+        const b = hexToBytes(trimmed);
+        if (b.length === TAG40_BYTE_LEN) {
+          ownerTag40 =
+            chainId !== undefined
+              ? parseTag40Input(b, chainId, contractAddress)
+              : parseTag40Unchecked(b);
+        } else if (b.length === 32) {
+          ownerTag40 = deriveTag40(b, chainId ?? DEFAULT_CHAIN_ID, contractAddress);
+        } else {
+          throw new Error(
+            `getFrc20Balance ownerTag hex must be 40 bytes (tag40) or 32 bytes (raw tag), got ${b.length}`
+          );
+        }
+      }
+    } else {
+      throw new TypeError("getFrc20Balance ownerTag must be a Uint8Array or string");
+    }
+
     let callErr: unknown = null;
     try {
-      const out = await this.callContract(contractAddress, encodeFrc20BalanceOf(ownerTag));
+      const out = await this.callContract(contractAddress, encodeFrc20BalanceOf(ownerTag40));
       if (out.length === 32) return decodeU256Le(out);
       if (out.length === 16) return decodeU128Le(out);
       callErr = new Error(`unsupported FRC-20 balanceOf return length: ${out.length}`);
@@ -1904,7 +1961,7 @@ export class FortitudeRpcClient {
       if (requiresBackoff(e)) throw e;
       callErr = e;
     }
-    const keyHex = frc20BalanceStorageKeyHex(ownerTag);
+    const keyHex = frc20BalanceStorageKeyHex(ownerTag40);
     const val = await this.getStorage(contractAddress, keyHex);
     if (val === null) {
       const nameVal = await this.getStorage(contractAddress, frc20MetaStorageKeyHex("m:name"));
@@ -2095,6 +2152,8 @@ export class FortitudeRpcClient {
     asset?: "FORT" | "FORT_SHIELDED" | "FRC20" | "TFRC20" | "FIR1" | "TFIR1";
     address?: string;
     owner_tag_hex?: string;
+    owner_tag40?: string;
+    tag40?: string;
     shielded_address?: ShieldedPaymentAddress;
     issue_code?: boolean;
     claim_token?: string;

@@ -3,6 +3,7 @@ export * from "./archive.js";
 export * from "./circuits.js";
 export * from "./committee.js";
 export * from "./crypto.js";
+export * from "./tag40.js";
 export * from "./frc20.js";
 export * from "./private-frc.js";
 export * from "./fir1.js";

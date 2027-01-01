@@ -43,7 +43,7 @@ const MAX_U64 = (1n << 64n) - 1n;
 const ACTIVE_POOL_PINS = {
   grexie_treasury: {
     roleIndex: 0,
-    allocationFort: 10_000_000,
+    allocationFort: 8_500_000,
     termMs: VESTING_TERM_MS_10Y,
     beneficiaryKind: "shielded_wallet" as const,
     daoPoolId: null as null,
@@ -231,13 +231,25 @@ export function daoTreasuryAddressForChain(chainId: number): string {
   return encodeFortAddress(sha3256(te.encode(`fort:${chainId}:fip116:dao:v1:`)));
 }
 
+/** Deterministic chain-scoped Grexie Advisory Pool (5% of Grexie = 500,000 FORT) contract address. */
+export function advisoryPoolAddressForChain(chainId: number): string {
+  assertMonetaryPolicyChain(chainId);
+  return encodeFortAddress(sha3256(te.encode(`fort:${chainId}:fip101:advisory:v1:`)));
+}
+
+/** Deterministic chain-scoped Grexie Investor Pool (10% of Grexie = 1,000,000 FORT) contract address. */
+export function investorPoolAddressForChain(chainId: number): string {
+  assertMonetaryPolicyChain(chainId);
+  return encodeFortAddress(sha3256(te.encode(`fort:${chainId}:fip101:investor:v1:`)));
+}
+
 export type TreasuryPoolDestination =
   | {
       scheduleVersion: typeof FIP101_SCHEDULE_VERSION;
       chainId: number;
       role: "grexie_treasury";
       roleIndex: 0;
-      allocationFort: 10_000_000;
+      allocationFort: 8_500_000;
       termMs: typeof VESTING_TERM_MS_10Y;
       vestingContract: string;
       beneficiaryKind: "shielded_wallet";
@@ -260,7 +272,7 @@ export type TreasuryPoolDestination =
 /**
  * Resolves the active `FIP-101` / `FIP-116` (`fip101-dao-v2`) vesting destination for any of the 5
  * genesis pools on Mainnet (`4134`) or Maranaia Testnet (`4314`) (`Codex SDK-001`, `MONETARY-012`).
- * - Role `0` (`grexie_treasury`): pinned KoalaBear `forts3:` shielded wallet (10M, 10y).
+ * - Role `0` (`grexie_treasury`): pinned KoalaBear `forts3:` shielded wallet (8.5M, 10y; plus 500K Advisory & 1M Investor pools).
  * - Roles `1..=4` (`ecosystem_grants`, `community_adoption`, `security_research`,
  *   `sponsored_transactions`): deterministic on-chain Fortitude Grants DAO contract pool (20y).
  */
@@ -281,7 +293,7 @@ export function treasuryPoolDestination(
       chainId,
       role: "grexie_treasury",
       roleIndex: 0,
-      allocationFort: 10_000_000,
+      allocationFort: 8_500_000,
       termMs: VESTING_TERM_MS_10Y,
       vestingContract,
       beneficiaryKind: "shielded_wallet",
@@ -472,7 +484,7 @@ export function validateKoalaTreasuryRecipient(
 /**
  * Canonical `FIP-101` / `FIP-116` (`fip101-dao-v2`) cumulative entitlement and claimable amount,
  * in 18-decimal base units (`Codex SDK-001`, `MONETARY-012`), matching `fort-state/src/vesting.rs::vested`:
- * - `grexie_treasury` (role 0): 10M FORT, 10-year linear (`VESTING_TERM_MS_10Y`), 1M initial.
+ * - `grexie_treasury` (role 0): 8.5M FORT, 10-year linear (`VESTING_TERM_MS_10Y`), 850K initial (+ 500K Advisory & 1M Investor pools = 10M Grexie).
  * - `ecosystem_grants` (role 1): 15M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 1.5M initial -> DAO Pool 1.
  * - `community_adoption` (role 2): 6M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.6M initial -> DAO Pool 2.
  * - `security_research` (role 3): 7M FORT, 20-year linear (`VESTING_TERM_MS_20Y`), 0.7M initial -> DAO Pool 3.

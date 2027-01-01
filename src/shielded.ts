@@ -50,6 +50,7 @@ import type {
   ShieldedPaymentAddressWire,
   WebAuthnPrfWallet,
 } from "./webauthn-prf.js";
+import { DerivedTag40, deriveTag40, encodeTag40Base36 } from "./tag40.js";
 
 export const NATIVE_FORT_ASSET_ID = new Uint8Array(32);
 export const FIXED_NOTE_PLAINTEXT_LEN = 16 + 32 + 32 + 64; // 144 bytes
@@ -1537,8 +1538,8 @@ export function legacyDefaultGenesisHash(chainId: number): Uint8Array {
  * - For Mainnet (`chainId === 4134`): throws fail-closed while `MAINNET_GENESIS_HASH === null`
  *   (or returns `hexToBytes(MAINNET_GENESIS_HASH)` once pinned).
  * - For Maranaia Testnet (`chainId === 4314`): returns the pinned `MARANAIA_GENESIS_HASH`
- *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.8.10.json`,
- *   `0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad`).
+ *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.9.4.json`,
+ *   `0x9052935d74fd616017059ba7fc7b0806faef44e462da5f7f3a28db51668460ec`).
  * - For all other chain IDs (e.g., `4080`, custom local devnets): returns
  *   `legacyDefaultGenesisHash(chainId)`.
  *
@@ -3004,6 +3005,21 @@ export function getWalletShieldedContractTag(
 ): Uint8Array {
   wallet.assertNotZeroized();
   return zkCallerTag(wallet.spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
+}
+
+/**
+ * Returns the wallet's canonical `v0.9.4` contract-and-chain-bound `tag40` (`{ raw, bytes, base36 }`,
+ * `ft1...` Base36) for `(contractAddress, chainId, ephemeralSalt?)`.
+ */
+export function getWalletShieldedContractTag40(
+  wallet: WebAuthnPrfWallet,
+  contractAddress: string,
+  chainId: bigint | number,
+  ephemeralSalt?: Uint8Array | null
+): DerivedTag40 {
+  const raw = getWalletShieldedContractTag(wallet, contractAddress, ephemeralSalt);
+  const bytes = deriveTag40(raw, chainId, contractAddress);
+  return { raw, bytes, base36: encodeTag40Base36(bytes) };
 }
 
 // ================================================================================================

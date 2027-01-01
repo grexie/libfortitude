@@ -22,9 +22,9 @@ export const LEGACY_TESTNET_4080_CHAIN_ID = 4080;
 export const FINAL_TESTNET_CHAIN_ID = 4314;
 export const DEFAULT_CHAIN_ID = 4314;
 export const MAINNET_CHAIN_ID = 4134;
-/** Pinned Maranaia Testnet (`Chain 4314`) `GenesisDocument::canonical_hash()` (`PQ-004`, `LIVE-004`). */
+/** Pinned Maranaia Testnet (`Chain 4314`, `v0.9.4` Protocol V17) `GenesisDocument::canonical_hash()` (`PQ-004`, `LIVE-004`). */
 export const MARANAIA_GENESIS_HASH =
-  "0xd3ea96d20030ba39d0af8a32b6e37ed7feca0c63b565992120583c6669002aad" as const;
+  "0x9052935d74fd616017059ba7fc7b0806faef44e462da5f7f3a28db51668460ec" as const;
 /** Pinned Fortitude Mainnet (`Chain 4134`) genesis hash (`null` until Mainnet genesis ceremony; fail-closed on `4134` when omitted — `PQ-004`). */
 export const MAINNET_GENESIS_HASH: string | null = null;
 export const FORT_DECIMALS = 18;

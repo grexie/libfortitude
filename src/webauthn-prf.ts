@@ -30,6 +30,7 @@ import {
   zeroizeKeypair,
 } from "./crypto.js";
 import { isFortZkReady, resetFortZk, zkCallerTag, zkDeriveSpendPk } from "./shielded.js";
+import { DerivedTag40, deriveTag40, encodeTag40Base36 } from "./tag40.js";
 
 /** Frozen v1 WebAuthn PRF derivation identifier matching FIP-4337 + FIP-118 (`[P1-08]`). */
 export const WEBAUTHN_PRF_DERIVATION_VERSION = "v1" as const;
@@ -395,6 +396,37 @@ export class WebAuthnPrfWallet {
       );
     }
     return zkCallerTag(this.#spendKey, decodeFortAddress(contractAddress), ephemeralSalt ?? null);
+  }
+
+  /**
+   * Derives the canonical `v0.9.4` 40-byte contract-and-chain-bound `tag40` (`{ raw, bytes, base36 }`,
+   * `ft1...` Base36) for `(contractAddress, chainId, ephemeralSalt?)`.
+   * Requires `await initFortZk()` before access.
+   */
+  deriveContractTag40(
+    contractAddress: string,
+    chainId: bigint | number,
+    ephemeralSalt?: Uint8Array
+  ): DerivedTag40 {
+    const raw = this.deriveContractTag(contractAddress, ephemeralSalt);
+    const bytes = deriveTag40(raw, chainId, contractAddress);
+    return {
+      raw,
+      bytes,
+      base36: encodeTag40Base36(bytes),
+    };
+  }
+
+  /**
+   * Alias for `deriveContractTag40(contractAddress, chainId, ephemeralSalt?)`, returning
+   * `{ raw, bytes, base36 }` (`ft1...` Base36) bound to `(chainId, contractAddress)`.
+   */
+  deriveCallerTag40(
+    contractAddress: string,
+    chainId: bigint | number,
+    ephemeralSalt?: Uint8Array
+  ): DerivedTag40 {
+    return this.deriveContractTag40(contractAddress, chainId, ephemeralSalt);
   }
 
   /** Signs a transparent `TxBody` using the wallet's ML-DSA-65 identity key. */
