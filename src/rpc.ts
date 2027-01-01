@@ -44,7 +44,7 @@ import { ShieldedPaymentAddress } from "./webauthn-prf.js";
 export const DEFAULT_TESTNET_RPC_URL = "https://rpc.testnet-maranaia.fortitude.grexie.com";
 export const DEFAULT_MAINNET_RPC_URL = "https://rpc.mainnet.fortitude.grexie.com";
 
-export { MAINNET_GENESIS_HASH, MARANAIA_GENESIS_HASH } from "./crypto.js";
+export { MAINNET_GENESIS_HASH, MARANAIA_ALLOCATIONS_ROOT, MARANAIA_GENESIS_HASH } from "./crypto.js";
 
 /**
  * Separately distributed pinned Fortitude v0.6.0 Testnet (Chain 4314, Protocol V10 Multi-Operator BFT
@@ -166,6 +166,9 @@ export const PROTOCOL_VERSION_V16_089 = 16;
 
 /** Protocol V17 (`v0.9.0`) Hardening (`DEFERRED-001` Option 1 custody burn, `Batch1024` LogUp soundness, `FIP-106`/`107` Poseidon2 PoSt, `V17` `q=54` leaf proofs). */
 export const PROTOCOL_VERSION_V17_090 = 17;
+
+/** Protocol V18 (`v0.9.5`) Hardening (`FIP-119` Genesis Liquidity Pool, `FIP-120` 70/30 Pool 3 Bug Bounty split & `GrexieAuthorityRegistry`, `8M/500K/500K/1M` Grexie split, `128 KiB` deploy code cap, `P2-5` Pool 4 sponsor isolation, host DAO proxy immutability guard). */
+export const PROTOCOL_VERSION_V18_095 = 18;
 
 /** Strict BFT supermajority quorum threshold `floor(2N / 3) + 1` matching `fort-node::strict_bft_quorum`. */
 export function strictBftQuorum(n: number): number {
@@ -1446,6 +1449,7 @@ export interface ProtocolParamsResponse {
   finalized_height: number;
   slot_ms: number;
   active_base_fee: string;
+  max_deploy_code_bytes?: number;
   shielded_verifier: string;
   params: {
     protocol_version: number;
@@ -1502,6 +1506,12 @@ export interface SupplyResponse {
   header_supply_root: string | null;
   invariants_ok: boolean;
   snapshot: SupplySnapshot;
+  liquidity_pool_custody?: string;
+  advisory_pool_custody?: string;
+  investor_pool_custody?: string;
+  bug_bounty_custody?: string;
+  pre_mainnet_bounty_custody?: string;
+  post_mainnet_bounty_custody?: string;
   unspent_sponsor_budgets?: string;
   testnet_genesis_liquid?: string;
   deferred_escrow_total?: string;

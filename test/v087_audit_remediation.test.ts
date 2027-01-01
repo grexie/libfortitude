@@ -60,7 +60,11 @@ import {
   encodeWeightedCommitteeV2,
   finalityRejection,
   FIP101_GENESIS_POOLS,
+  FIP101_GREXIE_CUSTODY_POOLS,
   FIP101_SCHEDULE_VERSION,
+  liquidityPoolAddressForChain,
+  listFip101GrexieCustodyPools,
+  ROLE0_INITIAL_RELEASE_FORT,
   Fip109LightClient,
   fip4Selector,
   fip4SelectorHex,
@@ -1454,15 +1458,19 @@ test("[SDK-012] Exact crypto dependency pins, public ML-DSA-65 context API, buil
   const cpWasmPos = wasmScript.indexOf('cp "$BUILT_WASM" "$ROOT_DIR/wasm/fort_zk.wasm"');
   assert.ok(pinCheckPos > 0 && cpWasmPos > pinCheckPos, "build-wasm.sh must verify pin BEFORE overwriting wasm/fort_zk.wasm");
 
-  // README reflects v0.9.2 / Protocol V17 (no stale v0.5.4/v0.5.5 references)
+  // README reflects v0.9.5 / Protocol V18 / FIP-119 / FIP-120 / tag40 / 128 KiB (no stale v0.5.4/v0.5.5/0.9.0-rc1 references)
   const readme = fs.readFileSync(path.resolve(process.cwd(), "README.md"), "utf8");
-  assert.ok(readme.includes("v0.9.2"));
+  assert.ok(readme.includes("v0.9.5"));
   assert.ok(!readme.includes("0.9.0-rc1"));
-  assert.ok(readme.includes("Protocol V17"));
+  assert.ok(readme.includes("Protocol V18"));
+  assert.ok(readme.includes("FIP-119"));
+  assert.ok(readme.includes("FIP-120"));
+  assert.ok(readme.includes("tag40"));
+  assert.ok(readme.includes("128 KiB"));
   assert.ok(!readme.includes("v0.5.4") && !readme.includes("v0.5.5"));
 });
 
-test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury vesting & DAO contract destinations", () => {
+test("[Codex SDK-001 + MONETARY-012 + FIP-119] Canonical 8-pool FIP-101/FIP-116/FIP-119 treasury vesting, Liquidity Pool & DAO contract destinations", () => {
   assert.equal(FIP101_SCHEDULE_VERSION, "fip101-dao-v2");
   const roles = listFip101TreasuryRoles();
   assert.deepEqual(roles, [
@@ -1473,11 +1481,17 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
     "sponsored_transactions",
   ]);
   const unit = 10n ** 18n;
-  const totalCap = roles.reduce(
+  const totalVestingCap = roles.reduce(
     (acc, r) => acc + BigInt(FIP101_GENESIS_POOLS[r].allocationFort) * unit,
     0n
   );
-  assert.equal(totalCap, 38_500_000n * unit);
+  const totalCustodyCap = listFip101GrexieCustodyPools().reduce(
+    (acc, p) => acc + BigInt(FIP101_GREXIE_CUSTODY_POOLS[p].allocationFort) * unit,
+    0n
+  );
+  assert.equal(totalVestingCap, 38_000_000n * unit);
+  assert.equal(totalCustodyCap, 2_000_000n * unit);
+  assert.equal(totalVestingCap + totalCustodyCap, 40_000_000n * unit);
 
   const genesis = 1_800_000_000_000n;
   // Ecosystem Grants at 10 years MUST vest 8.25M (1.5M + 50% of 13.5M), NOT 15M!
@@ -1511,10 +1525,20 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
     7_000_000n * unit
   );
 
-  // Grexie Development Treasury vests 8.5M over 10y (+ 500K Advisory + 1M Investor pools = 10M Grexie)
+  // Grexie Development Treasury vests 8.0M over 10y: explicit 350K genesis + 7.65M linear (4.175M @ 5y, 8M @ 10y)
+  // paired with 500K FIP-119 Liquidity + 500K Advisory + 1M Investor pools = 10M Grexie
+  assert.equal(ROLE0_INITIAL_RELEASE_FORT, 350_000n * unit);
+  assert.equal(
+    treasuryVesting("grexie_treasury", genesis, genesis).vested,
+    350_000n * unit
+  );
+  assert.equal(
+    treasuryVesting("grexie_treasury", genesis, genesis + VESTING_TERM_MS_10Y / 2n).vested,
+    4_175_000n * unit
+  );
   assert.equal(
     treasuryVesting("grexie_treasury", genesis, genesis + VESTING_TERM_MS_10Y).vested,
-    8_500_000n * unit
+    8_000_000n * unit
   );
 
   // Deterministic contract addresses match Rust fort-state/src/treasury.rs byte-for-byte
@@ -1522,6 +1546,10 @@ test("[Codex SDK-001 + MONETARY-012] Canonical 5-pool FIP-101/FIP-116 treasury v
     assert.equal(
       daoTreasuryAddressForChain(chainId),
       encodeFortAddress(sha3_256(te.encode(`fort:${chainId}:fip116:dao:v1:`)))
+    );
+    assert.equal(
+      liquidityPoolAddressForChain(chainId),
+      encodeFortAddress(sha3_256(te.encode(`fort:${chainId}:fip119:liquidity:v1:`)))
     );
     for (let i = 0; i <= 4; i++) {
       assert.equal(

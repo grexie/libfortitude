@@ -13,7 +13,12 @@
 
 import { sha256 } from "@noble/hashes/sha2";
 import { ml_kem768, ml_kem1024 } from "@noble/post-quantum/ml-kem";
-import { FIXED_FORT_FEES, fixedResourceBaseFee } from "./economics.js";
+import {
+  FIXED_FORT_FEES,
+  fixedResourceBaseFee,
+  MAX_DEPLOY_CODE_BYTES,
+  maxDeployCodeBytesForProtocol,
+} from "./economics.js";
 import {
   ACTIVE_KEM_ALG,
   bytesToHex,
@@ -1538,8 +1543,8 @@ export function legacyDefaultGenesisHash(chainId: number): Uint8Array {
  * - For Mainnet (`chainId === 4134`): throws fail-closed while `MAINNET_GENESIS_HASH === null`
  *   (or returns `hexToBytes(MAINNET_GENESIS_HASH)` once pinned).
  * - For Maranaia Testnet (`chainId === 4314`): returns the pinned `MARANAIA_GENESIS_HASH`
- *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.9.4.json`,
- *   `0x9052935d74fd616017059ba7fc7b0806faef44e462da5f7f3a28db51668460ec`).
+ *   (`GenesisDocument::canonical_hash()` of `deploy/genesis/maranaia-v0.9.5.json`,
+ *   `0xc75bd28546165c461e1d2d49f44cfd314a4e84cbd72f27852d20c3012bd5f5c7`).
  * - For all other chain IDs (e.g., `4080`, custom local devnets): returns
  *   `legacyDefaultGenesisHash(chainId)`.
  *
@@ -2790,6 +2795,8 @@ export function buildShieldedDeployTx(params: {
   anchorRoot: Uint8Array;
   chainId: number;
   genesisHash?: Uint8Array;
+  /** Optional target protocol version for deploy cap & fee calculation (defaults to active V18 `128 KiB`). */
+  protocolVersion?: number;
 }): ShieldedTxEnvelope {
   const { wallet, spends, bytecode, anchorRoot, chainId } = params;
   wallet.assertNotZeroized();
@@ -2810,7 +2817,8 @@ export function buildShieldedDeployTx(params: {
     throw new Error(`deploySalt must be 32 bytes (got ${deploySalt.length})`);
   }
   // `[AUD-15]` Mirror Rust `scheduler.rs`: strip the 40-byte `FORTDEP1` creator-init envelope
-  // when computing `fixedResourceBaseFee` so 65,497..=65,536-byte contracts succeed!
+  // when computing `fixedResourceBaseFee` so contracts up to `maxDeployBytes` (128 KiB on V18,
+  // 64 KiB on V17) succeed even with the 40-byte `FORTDEP1` prefix!
   const isFortDep1 =
     bytecode.length > 40 &&
     bytecode[0] === 0x46 &&
@@ -2821,14 +2829,19 @@ export function buildShieldedDeployTx(params: {
     bytecode[5] === 0x45 &&
     bytecode[6] === 0x50 &&
     bytecode[7] === 0x31;
+  const maxDeployBytes =
+    params.protocolVersion !== undefined
+      ? maxDeployCodeBytesForProtocol(params.protocolVersion)
+      : MAX_DEPLOY_CODE_BYTES;
   const effectiveCodeBytes =
-    isFortDep1 && bytecode.length > 65_536 && bytecode.length <= 65_576
+    isFortDep1 && bytecode.length > maxDeployBytes && bytecode.length <= maxDeployBytes + 40
       ? BigInt(bytecode.length - 40)
       : BigInt(bytecode.length);
   const gasLimit = params.gasLimit ?? Math.max(1_000_000, 350_000 + bytecode.length * 20);
   const gasPrice = params.gasPrice ?? 1_000_000n;
   const fee =
-    params.fee ?? fixedResourceBaseFee({ kind: "deploy", codeBytes: effectiveCodeBytes });
+    params.fee ??
+    fixedResourceBaseFee({ kind: "deploy", codeBytes: effectiveCodeBytes }, params.protocolVersion);
   const readSet = params.readSet ?? [];
   const writeSet = params.writeSet ?? [];
   if (fee < 0n) throw new Error("Shielded deploy fee must be non-negative");

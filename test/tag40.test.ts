@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   advisoryPoolAddressForChain,
+  bugBountyProxyAddressForChain,
   bytesToHex,
   canonicalizeFip4Type,
   daoTreasuryAddressForChain,
@@ -40,9 +41,12 @@ import {
   FRC721_RECEIVER_INTERFACE_ID,
   frc20BalanceStorageKeyHex,
   getWalletShieldedContractTag40,
+  grexieAuthorityRegistryAddressForChain,
   hexToBytes,
   initFortZk,
   investorPoolAddressForChain,
+  liquidityPoolAddressForChain,
+  MARANAIA_ALLOCATIONS_ROOT,
   MARANAIA_GENESIS_HASH,
   parseTag40Input,
   TAG40_BASE36_LEN,
@@ -66,14 +70,18 @@ test("[v0.9.4 tag40] Verified cross-language Rust/TS test vectors and treasury c
   assert.equal(TAG40_STR_LEN, 65);
   assert.equal(TAG40_BYTE_LEN, 40);
 
-  // Maranaia Chain 4314 v0.9.4 canonical genesis hash
+  // Maranaia Chain 4314 v0.9.5 final canonical genesis hash & allocations_root
   assert.equal(
     MARANAIA_GENESIS_HASH,
-    "0x9052935d74fd616017059ba7fc7b0806faef44e462da5f7f3a28db51668460ec"
+    "0xc75bd28546165c461e1d2d49f44cfd314a4e84cbd72f27852d20c3012bd5f5c7"
   );
   assert.equal(
     bytesToHex(defaultGenesisHash(4314)),
-    "9052935d74fd616017059ba7fc7b0806faef44e462da5f7f3a28db51668460ec"
+    "c75bd28546165c461e1d2d49f44cfd314a4e84cbd72f27852d20c3012bd5f5c7"
+  );
+  assert.equal(
+    MARANAIA_ALLOCATIONS_ROOT,
+    "0x4f415fce0b83400ea5f98136779969e00de39e0bc4a63133177c9ebaf0995dc8"
   );
 
   // Deterministic treasury/pool addresses match the vector contracts byte-for-byte
@@ -96,6 +104,30 @@ test("[v0.9.4 tag40] Verified cross-language Rust/TS test vectors and treasury c
   assert.equal(
     investorPoolAddressForChain(4134),
     "fort1ayt4g8ulcshgwjjwnm8r6az9ztjk5tsv8py2aaqz3967zk2j29us8rdghv"
+  );
+  assert.equal(
+    liquidityPoolAddressForChain(4134),
+    "fort1tmu5mxja8grslgllewr44qfrep3jqdjmyzx64q7y4cpvrua24jtq4yvspe"
+  );
+  assert.equal(
+    liquidityPoolAddressForChain(4314),
+    "fort1dna0l5eg33frxtcvzlmwfxhju9qlwz55rj25a78pd4fseq9mwlmqtxfjgh"
+  );
+  assert.equal(
+    grexieAuthorityRegistryAddressForChain(4134),
+    "fort12wvfpwlpfy7xt8cq4444jwk3y0xj4k5s208mrdm4hyl5a6rj7qqsdjjz5c"
+  );
+  assert.equal(
+    grexieAuthorityRegistryAddressForChain(4314),
+    "fort19x42eyx3wuur2sk8p5a32h8dzxva76k5nstjylprpz8jlnam8fwsqm2jm8"
+  );
+  assert.equal(
+    bugBountyProxyAddressForChain(4134),
+    "fort1ja9y5gvgepeukplu5p9s2lwfag47m57u9erugzt69tzsswwcjtjq5a5g96"
+  );
+  assert.equal(
+    bugBountyProxyAddressForChain(4314),
+    "fort14u9kp22prsuqd2q6vrau5dpfpvd4du896ypn5rccmsuq9dezds5seykwre"
   );
 
   const vectors = [
@@ -134,6 +166,52 @@ test("[v0.9.4 tag40] Verified cross-language Rust/TS test vectors and treasury c
       contract: "fort1ayt4g8ulcshgwjjwnm8r6az9ztjk5tsv8py2aaqz3967zk2j29us8rdghv",
       rawHex: "9f2ee95591c8bb5c1ed234218de94939cc9dd756eb7e3f4e480395417cd1df2e",
       expectedBase36: "ft1fg1fpxwz4vue8wjhqoyyp5yogr5u0qb3a1wdtek2srp562qm149u4xupevoc21",
+    },
+    {
+      label: "4134 FIP-119 Liquidity Pool",
+      chainId: 4134,
+      contract: "fort1tmu5mxja8grslgllewr44qfrep3jqdjmyzx64q7y4cpvrua24jtq4yvspe",
+      rawHex: "32faa023c0b5c879834ccb397402be00e643a4733155231d908b2e1d6559603f",
+      expectedBase36: "ft14y2nm15gv4mzs959juyrus1k0bx5zqghc2mvjdn6odrx50a91pcd0qmc7s2ern",
+    },
+    {
+      label: "4314 FIP-119 Liquidity Pool",
+      chainId: 4314,
+      contract: "fort1dna0l5eg33frxtcvzlmwfxhju9qlwz55rj25a78pd4fseq9mwlmqtxfjgh",
+      rawHex: "2ca6906989cba724f9c85a0ff5cd555d02e2bb12fbc0a957c286632a1b29d82a",
+      expectedBase36: "ft14byuwcpn8011ul4hgp8ri52iy5pujfy2z1ls9mkge3t14n8hp5sw28619uaoqf",
+    },
+    {
+      label: "4134 FIP-120 GrexieAuthorityRegistryProxy",
+      chainId: 4134,
+      contract: "fort12wvfpwlpfy7xt8cq4444jwk3y0xj4k5s208mrdm4hyl5a6rj7qqsdjjz5c",
+      rawHex: "ef0bc75b695131307485651725d75c5f505c29494da62e07763e547c12867434",
+      expectedHex: "ef0bc75b695131307485651725d75c5f505c29494da62e07763e547c12867434b96d0a3171e15787",
+      expectedBase36: "ft1n70919q2snfmds9anlcsc33a8h27b1qd9yt9tbgi0za0wl0z01daygx82nb0qv",
+    },
+    {
+      label: "4314 FIP-120 GrexieAuthorityRegistryProxy",
+      chainId: 4314,
+      contract: "fort19x42eyx3wuur2sk8p5a32h8dzxva76k5nstjylprpz8jlnam8fwsqm2jm8",
+      rawHex: "5ae2ff79da29912cb11872782f0caa197726b96d83d0976ed0f99e3144a2801d",
+      expectedHex: "5ae2ff79da29912cb11872782f0caa197726b96d83d0976ed0f99e3144a2801d097010a1b748dce6",
+      expectedBase36: "ft18th3315iq8tqro4u1bzxyt9jholc4qrvxt1zvtstivvzdwu4ygzvu1rkah5aee",
+    },
+    {
+      label: "4134 FIP-120 FortitudeBugBountyProxy",
+      chainId: 4134,
+      contract: "fort1ja9y5gvgepeukplu5p9s2lwfag47m57u9erugzt69tzsswwcjtjq5a5g96",
+      rawHex: "af48ce4473ad06239c6b02006091ed5952c7f843c5db0b165bc9f8696e222241",
+      expectedHex: "af48ce4473ad06239c6b02006091ed5952c7f843c5db0b165bc9f8696e2222417f107b9c5a0c870e",
+      expectedBase36: "ft1h0a659928no772m1z9c7wyo37emfcm9wk6v7ccvu5suk8erqw6175hins6cgzy",
+    },
+    {
+      label: "4314 FIP-120 FortitudeBugBountyProxy",
+      chainId: 4314,
+      contract: "fort14u9kp22prsuqd2q6vrau5dpfpvd4du896ypn5rccmsuq9dezds5seykwre",
+      rawHex: "025d8f53ca7740736be7c87d340a80382ad8187e0359595fd365e47c2f5b273d",
+      expectedHex: "025d8f53ca7740736be7c87d340a80382ad8187e0359595fd365e47c2f5b273d92d498dc502a9347",
+      expectedBase36: "ft1089gjumo4scg6wt80kjdsog6k2kragsfyefj4p784b9y0tn20b450arjrntbnr",
     },
   ];
 
