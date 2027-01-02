@@ -24,8 +24,8 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Check bundled npm CLI version
-        run: npm --version
+      - name: Upgrade npm CLI for OIDC Trusted Publishing & staged publishing
+        run: npm install -g npm@^11.15.0 && npm --version
 
       - name: Install dependencies (frozen lockfile)
         run: npm ci
@@ -46,11 +46,5 @@ jobs:
           PKG_VER="$(node -p 'require("./package.json").version')"
           test "$TAG_VER" = "$PKG_VER"
 
-      - name: Publish to npm with Sigstore OIDC provenance
-        env:
-          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -n "$NPM_TOKEN_SECRET" ]; then
-            export NODE_AUTH_TOKEN="$NPM_TOKEN_SECRET"
-          fi
-          npm publish --provenance --access public
+      - name: Stage publish to npm via OIDC Trusted Publishing with Sigstore provenance
+        run: npm stage publish --provenance --access public
